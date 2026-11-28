@@ -80,7 +80,14 @@ class Task8SourceArtifactIntegrationTest {
     waitTerminal(target);
     assertTrue(
         List.of("COMPLETED", "BLOCKED").contains(records.runSnapshot(target).status().name()));
-    assertTrue(records.run(target).get("RESULT").toString().contains("模拟"));
+    String resultText = String.valueOf(records.run(target).get("RESULT"));
+    // 未显式传 locale 时按当前 JVM 默认语言输出（zh-CN 为「模拟」，en-US 为「demo / simulated」）。
+    String lowerResult = resultText.toLowerCase(java.util.Locale.ROOT);
+    assertTrue(
+        resultText.contains("模拟")
+            || lowerResult.contains("demo")
+            || lowerResult.contains("simulated"),
+        "应返回模拟模型结果：" + resultText);
   }
 
   @Test

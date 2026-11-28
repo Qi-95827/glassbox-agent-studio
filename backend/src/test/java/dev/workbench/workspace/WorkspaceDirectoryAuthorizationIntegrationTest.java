@@ -84,9 +84,13 @@ class WorkspaceDirectoryAuthorizationIntegrationTest {
     }
     org.junit.jupiter.api.Assumptions.assumeTrue(created, "当前文件系统不允许创建符号链接");
     String run = create(workspace.id(), List.of(), List.of("src"), List.of());
-    assertEquals(
-        List.of("src/keep.py"),
-        authorization.find(records.runSnapshot(run).taskId().toString()).get("EFFECTIVE_FILES"));
+    @SuppressWarnings("unchecked")
+    List<String> effective =
+        (List<String>)
+            authorization.find(records.runSnapshot(run).taskId().toString()).get("EFFECTIVE_FILES");
+    // 未传排除列表时，src/ 下的两个常规文件都应生效，符号链接 src/link.py 必须被排除。
+    assertEquals(List.of("src/keep.py", "src/skip.py"), effective);
+    assertFalse(effective.contains("src/link.py"));
     Path directoryLink = root.resolve("src-link");
     try {
       Files.createSymbolicLink(directoryLink, root.resolve("src"));
