@@ -202,7 +202,7 @@ class ToolApprovalServiceTest {
             isNull(),
             eq("不要访问外部系统"),
             anyString(),
-            any());
+            isNull());
   }
 
   @Test
