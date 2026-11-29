@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -140,6 +141,94 @@ class BlueprintLaunchServiceTest {
 
   private static LaunchRequest request(String clientRequestId, String goal) {
     return new LaunchRequest(null, goal, "mock", null, clientRequestId, List.of(), List.of());
+  }
+
+  @Test
+  void globExpandsOnlyWithinAuthorizedFiles() {
+    var workspace = mock(WorkspaceService.Workspace.class);
+    when(workspace.id()).thenReturn("ws-1");
+    when(workspaces.listOwned()).thenReturn(List.of(workspace));
+    when(workspaces.authorizedFiles(eq("ws-1"), any(), any()))
+        .thenReturn(List.of("src/a.java", "src/b.java", "notes.md"));
+    var node =
+        new Node(
+            "code",
+            "实现",
+            "WORKER",
+            "coder",
+            "builtin-coder",
+            null,
+            List.of("src/*.java"),
+            List.of("src/*.java"),
+            List.of(),
+            null,
+            null,
+            true,
+            0,
+            0);
+    version(workspaceSnapshot(node));
+    var captured = org.mockito.ArgumentCaptor.forClass(BlueprintRunLauncher.Launch.class);
+    service.launch("bp-1", 1, new LaunchRequest("ws-1", "目标", "mock", null, "req-glob", List.of(), List.of()));
+    verify(launcher).launch(captured.capture());
+    assertEquals(
+        List.of("src/a.java", "src/b.java"),
+        captured.getValue().plan().nodes().getFirst().writeFiles(),
+        "glob 必须在授权文件集内展开");
+  }
+
+  @Test
+  void overlappingGlobsResolvingToSameFileAreRejected() {
+    var workspace = mock(WorkspaceService.Workspace.class);
+    when(workspace.id()).thenReturn("ws-1");
+    when(workspaces.listOwned()).thenReturn(List.of(workspace));
+    when(workspaces.authorizedFiles(eq("ws-1"), any(), any()))
+        .thenReturn(List.of("src/a.java", "other/a.java"));
+    var first =
+        new Node(
+            "code", "实现甲", "WORKER", "coder", "builtin-coder", null,
+            List.of("src/*.java"), List.of("src/*.java"), List.of(), null, null, true, 0, 0);
+    var second =
+        new Node(
+            "code2", "实现乙", "WORKER", "coder", "builtin-coder", null,
+            List.of("**/a.java"), List.of("**/a.java"), List.of(), null, null, false, 0, 0);
+    version(workspaceSnapshot(first, second));
+    when(workspaces.authorizedFiles(eq("ws-1"), any(), any()))
+        .thenReturn(List.of("src/a.java", "other/a.java"));
+    var error =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> service.launch("bp-1", 1, new LaunchRequest("ws-1", "目标", "mock", null, "req-g2", List.of(), List.of())));
+    assertEquals(422, error.getStatusCode().value(), "两个 glob 展开到同一文件必须拦截");
+  }
+
+  @Test
+  void writeGlobMatchingNothingIsRejected() {
+    var workspace = mock(WorkspaceService.Workspace.class);
+    when(workspace.id()).thenReturn("ws-1");
+    when(workspaces.listOwned()).thenReturn(List.of(workspace));
+    when(workspaces.authorizedFiles(eq("ws-1"), any(), any()))
+        .thenReturn(List.of("src/a.java"));
+    var node =
+        new Node(
+            "code", "实现", "WORKER", "coder", "builtin-coder", null,
+            List.of("src/*.java"), List.of("src/*.kt"), List.of(), null, null, true, 0, 0);
+    version(workspaceSnapshot(node));
+    var error =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> service.launch("bp-1", 1, new LaunchRequest("ws-1", "目标", "mock", null, "req-g3", List.of(), List.of())));
+    assertEquals(422, error.getStatusCode().value(), "写模式匹配为空必须阻断");
+  }
+
+  private static Draft workspaceSnapshot(Node... nodes) {
+    return new Draft(
+        "工作区蓝图",
+        "测试",
+        "WORKSPACE_WRITE_AUTHORIZED",
+        1,
+        List.of(nodes),
+        List.of(),
+        List.of());
   }
 
   @Test

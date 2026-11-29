@@ -182,9 +182,11 @@ public class BlueprintLaunchService {
   private Expanded expand(Draft snapshot, String workspaceId) {
     var reads = new LinkedHashMap<String, List<String>>();
     var writes = new LinkedHashMap<String, List<String>>();
+    boolean needsGlob = snapshot.nodes().stream().anyMatch(node -> hasGlob(node));
+    var authorized = workspaceId == null || !needsGlob ? List.<String>of() : authorizedFiles(workspaceId);
     for (var node : snapshot.nodes()) {
-      reads.put(node.key(), literal(node.key(), node.readPatterns(), "read"));
-      writes.put(node.key(), literal(node.key(), node.writePatterns(), "write"));
+      reads.put(node.key(), expandPatterns(node.key(), node.readPatterns(), "read", authorized));
+      writes.put(node.key(), expandPatterns(node.key(), node.writePatterns(), "write", authorized));
       if (!reads.get(node.key()).containsAll(writes.get(node.key())))
         throw new ResponseStatusException(
             HttpStatus.UNPROCESSABLE_ENTITY, "节点写入范围必须属于读取范围：" + node.key());
@@ -193,6 +195,70 @@ public class BlueprintLaunchService {
             HttpStatus.UNPROCESSABLE_ENTITY, "纯文本蓝图不能声明工作区文件：" + node.key());
     }
     return new Expanded(reads, writes);
+  }
+
+  private boolean hasGlob(Node node) {
+    return concat(node.readPatterns(), node.writePatterns()).stream()
+        .filter(java.util.Objects::nonNull)
+        .anyMatch(BlueprintLaunchService::isGlob);
+  }
+
+  private static List<String> concat(List<String> left, List<String> right) {
+    var result = new ArrayList<String>();
+    if (left != null) result.addAll(left);
+    if (right != null) result.addAll(right);
+    return result;
+  }
+
+  private static boolean isGlob(String pattern) {
+    return pattern.contains("*") || pattern.contains("?") || pattern.contains("[") || pattern.contains("{");
+  }
+
+  /** 工作区当前授权文件集，用于把 glob 展开为具体路径；读取失败直接阻断启动。 */
+  private List<String> authorizedFiles(String workspaceId) {
+    try {
+      return workspaces.authorizedFiles(workspaceId, List.of("."), List.of());
+    } catch (RuntimeException error) {
+      throw new ResponseStatusException(
+          HttpStatus.UNPROCESSABLE_ENTITY, "无法读取工作区授权文件集：" + error.getMessage(), error);
+    }
+  }
+
+  /**
+   * 安全展开：只允许工作区内规范相对路径；glob 只在当前授权文件集内匹配。
+   *
+   * <p>写模式匹配为空直接阻断，避免「以为写了却什么也没写」；展开后的具体路径仍要经过写集互斥校验。
+   */
+  private List<String> expandPatterns(
+      String nodeKey, List<String> patterns, String kind, List<String> authorized) {
+    var result = new LinkedHashSet<String>();
+    if (patterns == null) return List.copyOf(result);
+    for (String raw : patterns) {
+      if (raw == null || raw.isBlank()) continue;
+      String pattern = raw.strip().replace('\\', '/');
+      if (pattern.startsWith("/") || pattern.contains(".."))
+        throw new ResponseStatusException(
+            HttpStatus.UNPROCESSABLE_ENTITY, "路径必须是工作区内的相对路径：" + pattern);
+      if (!isGlob(pattern)) {
+        if (!authorized.isEmpty() && !authorized.contains(pattern))
+          throw new ResponseStatusException(
+              HttpStatus.UNPROCESSABLE_ENTITY,
+              "路径不在授权文件集内：" + pattern + "（节点 " + nodeKey + " 的 " + kind + " 模式）");
+        result.add(pattern);
+        continue;
+      }
+      var matcher = java.nio.file.FileSystems.getDefault().getPathMatcher("glob:" + pattern);
+      var matched =
+          authorized.stream()
+              .filter(file -> matcher.matches(java.nio.file.Path.of(file)))
+              .toList();
+      if (matched.isEmpty() && "write".equals(kind))
+        throw new ResponseStatusException(
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            "写模式未匹配任何授权文件：" + pattern + "（节点 " + nodeKey + "）");
+      result.addAll(matched);
+    }
+    return List.copyOf(result);
   }
 
   /** 只接受字面相对路径；通配符一律拒绝，避免「模式匹配整个目录」造成超授权。 */

@@ -131,10 +131,42 @@ class ArchitectureGuardTest {
           .orShould()
           .callMethod(java.net.http.HttpClient.class, "newBuilder")
           .orShould()
+          .callMethod(okhttp3.OkHttpClient.class, "newBuilder")
+          .orShould()
           .callConstructor(okhttp3.OkHttpClient.class)
           .orShould()
           .callConstructor(okhttp3.OkHttpClient.Builder.class)
           .because("出站 HTTP 客户端必须由统一出站封装创建，禁止业务或适配器代码自建客户端绕过防护");
+
+  /**
+   * 规则 7 的正反夹具：出站包内允许 `OkHttpClient.newBuilder()`，业务包内必须被拒绝。
+   *
+   * <p>主规则只扫描主代码；这里单独导入两个测试夹具验证约束本身不会过宽或失效。
+   */
+  @org.junit.jupiter.api.Test
+  void okHttpClientNewBuilderRuleHasBothFixtures() {
+    var importer = new com.tngtech.archunit.core.importer.ClassFileImporter();
+    var rule =
+        noClasses()
+            .that()
+            .resideOutsideOfPackages("dev.workbench.framework.outbound..")
+            .should()
+            .callMethod(okhttp3.OkHttpClient.class, "newBuilder");
+    rule.allowEmptyShould(true)
+        .check(
+            importer.importClasses(
+                dev.workbench.framework.outbound.OutboundNewBuilderFixture.class));
+    var violation =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            AssertionError.class,
+            () ->
+                rule.check(
+                    importer.importClasses(
+                        dev.workbench.framework.tool.BusinessNewBuilderFixture.class)));
+    org.junit.jupiter.api.Assertions.assertTrue(
+        violation.getMessage().contains("BusinessNewBuilderFixture"),
+        "反例必须被规则拒绝且指出具体类：" + violation.getMessage());
+  }
 
   /**
    * studio 是顶层业务包，入度必须为 0。
