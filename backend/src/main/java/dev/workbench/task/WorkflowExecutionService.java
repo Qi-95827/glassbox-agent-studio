@@ -67,7 +67,8 @@ public class WorkflowExecutionService {
       WorkspaceService workspaces,
       RunRepository runRows,
       PlanGraphRepository planRows,
-      SupplementRepository supplements) {
+      SupplementRepository supplements,
+      dev.workbench.store.HandoffAttributionStore attributions) {
     this.runs = runs;
     this.tasks = tasks;
     this.plans = plans;
@@ -81,7 +82,8 @@ public class WorkflowExecutionService {
         new WorkflowRunGuard(
             runs, tasks, records, plans, recovery, runRows, workspaces, inputs);
     this.claimer =
-        new WorkflowNodeClaimer(runs, tasks, agents, evidence, records, tx, plans, guard, inputs);
+        new WorkflowNodeClaimer(
+            runs, tasks, agents, evidence, records, tx, plans, guard, inputs, attributions);
     this.settler =
         new WorkflowNodeSettler(
             runs,

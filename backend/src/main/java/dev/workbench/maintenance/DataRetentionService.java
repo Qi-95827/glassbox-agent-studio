@@ -110,7 +110,8 @@ public class DataRetentionService {
     LocalDateTime sessionCutoff = LocalDateTime.now().minusDays(sessionDays);
 
     int artifacts = deleteColdRows("context_artifacts", artifactCutoff);
-    int payloads = deleteColdRows("model_call_payloads", payloadCutoff);
+    // 载荷必须逐行按 ID 删除，并为「删除行数为 1」的调用写一条清理凭证：批量 DELETE 无法证明逐调用身份。
+    int payloads = purgePayloads(payloadCutoff);
     int toolTraces = deleteColdRows("tool_call_traces", payloadCutoff);
 
     // Agent 会话 updated_at 为 TIMESTAMP 列，直接使用 LocalDateTime；同时跳过仍归属活跃运行实例的会话。
@@ -129,6 +130,55 @@ public class DataRetentionService {
             ACTIVE_RUN_STATUSES.get(2));
 
     return new RetentionReport(payloads, toolTraces, artifacts, sessions);
+  }
+
+  /**
+   * 逐调用清理载荷并写入凭证。
+   *
+   * <p>只有「按 ID 条件删除恰好 1 行」的调用才写 {@code model_call_payload_purges}；重复清理不会新增凭证，
+   * 任何一步失败都会让整个清理事务回滚（载荷仍在且无凭证）。
+   */
+  private int purgePayloads(String cutoff) {
+    var rows =
+        jdbc.queryForList(
+            "SELECT model_call_id, run_id FROM model_call_payloads WHERE created_at < ?"
+                + " AND (run_id IS NULL OR NOT EXISTS"
+                + " (SELECT 1 FROM runs r WHERE r.id = model_call_payloads.run_id"
+                + " AND r.status IN (?, ?, ?)))",
+            cutoff,
+            ACTIVE_RUN_STATUSES.get(0),
+            ACTIVE_RUN_STATUSES.get(1),
+            ACTIVE_RUN_STATUSES.get(2));
+    int deleted = 0;
+    for (var row : rows) {
+      Object callId = row.get("model_call_id");
+      Object runId = row.get("run_id");
+      if (callId == null) continue;
+      int affected =
+          jdbc.update(
+              "DELETE FROM model_call_payloads WHERE model_call_id = ? AND created_at < ?",
+              callId,
+              cutoff);
+      if (affected != 1) continue;
+      deleted += affected;
+      if (runId != null) recordPurge(callId.toString(), runId.toString());
+    }
+    return deleted;
+  }
+
+  /** 清理凭证按调用 ID 唯一：重复清理不产生新凭证。 */
+  private void recordPurge(String modelCallId, String runId) {
+    Integer existing =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_call_payload_purges WHERE model_call_id = ?",
+            Integer.class,
+            modelCallId);
+    if (existing != null && existing > 0) return;
+    jdbc.update(
+        "INSERT INTO model_call_payload_purges(model_call_id, run_id, purged_at) VALUES (?,?,?)",
+        modelCallId,
+        runId,
+        Instant.now().toString());
   }
 
   /**

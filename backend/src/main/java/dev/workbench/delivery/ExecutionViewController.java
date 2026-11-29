@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -15,9 +16,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/runs/{id}/execution-view")
 public class ExecutionViewController {
   private final ExecutionViewService views;
+  private final HandoffEdgeProjector handoffs;
 
-  public ExecutionViewController(ExecutionViewService views) {
+  public ExecutionViewController(ExecutionViewService views, HandoffEdgeProjector handoffs) {
     this.views = views;
+    this.handoffs = handoffs;
   }
 
   @GetMapping
@@ -28,6 +31,36 @@ public class ExecutionViewController {
   @GetMapping("/nodes/{nodeId}")
   Object node(@PathVariable String id, @PathVariable String nodeId) {
     return views.detail(id, nodeId);
+  }
+
+  /**
+   * 交接边三列透视。
+   *
+   * <p>不带 {@code receiverKind}/{@code receiverId} 时返回该边全部出现（最新在前）；两者必须成对出现，
+   * 只给一个返回 400，指定记录不属于当前运行与边返回 404。
+   */
+  @GetMapping("/handoff-edges/{fromNodeId}/{toNodeId}")
+  Object handoffEdge(
+      @PathVariable String id,
+      @PathVariable String fromNodeId,
+      @PathVariable String toNodeId,
+      @RequestParam(name = "receiverKind", required = false) String receiverKind,
+      @RequestParam(name = "receiverId", required = false) String receiverId) {
+    boolean hasKind = receiverKind != null && !receiverKind.isBlank();
+    boolean hasId = receiverId != null && !receiverId.isBlank();
+    if (hasKind != hasId)
+      throw new IllegalArgumentException("receiverKind 与 receiverId 必须同时提供。");
+    var occurrences = handoffs.occurrences(id, fromNodeId, toNodeId);
+    if (!hasKind)
+      return java.util.Map.of(
+          "occurrences", occurrences,
+          "latest", occurrences.isEmpty() ? null : occurrences.getFirst());
+    return handoffs.detail(
+        id,
+        fromNodeId,
+        toNodeId,
+        HandoffEdgeProjector.normalizeKind(receiverKind),
+        receiverId.strip());
   }
 
   @ExceptionHandler(EmptyResultDataAccessException.class)

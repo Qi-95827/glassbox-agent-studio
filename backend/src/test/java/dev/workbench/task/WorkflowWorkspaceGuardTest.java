@@ -58,6 +58,7 @@ class WorkflowWorkspaceGuardTest {
         workspaces,
         mock(RunRepository.class),
         mock(PlanGraphRepository.class),
-        mock(SupplementRepository.class));
+        mock(SupplementRepository.class),
+        new dev.workbench.store.HandoffAttributionStore(mock(org.springframework.jdbc.core.JdbcTemplate.class)));
   }
 }

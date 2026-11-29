@@ -1,0 +1,307 @@
+package dev.workbench.delivery;
+
+import dev.workbench.store.HandoffAttributionStore;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * 交接边的三列透视投影。
+ *
+ * <p>接收方分两类，权威表不同：
+ *
+ * <ul>
+ *   <li>{@code AGENT}：{@code workflow_handoffs} 回执 + 归因行；缺归因行时降级为 {@code LEGACY_ESTIMATE_ONLY}；
+ *   <li>{@code SYSTEM_CHECK}：{@code workflow_check_inputs} 冻结输入 + {@code workflow_checks} 结论；模型归因一律
+ *       {@code NOT_APPLICABLE}，绝不伪造尝试或归因行。
+ * </ul>
+ *
+ * <p>已知边界：首调注入状态（{@code INJECTED_FULL} 等）需要模型适配层回调，本迭代尚未接线；因此 Agent 接收只会出现
+ * {@code ACCEPTED_NO_MODEL_CALL} 或历史降级。载荷可用性由 {@code model_call_payload_purges} 与载荷行共同判定。
+ */
+@Component
+public class HandoffEdgeProjector {
+  private final JdbcTemplate jdbc;
+  private final HandoffAttributionStore attributions;
+
+  public HandoffEdgeProjector(JdbcTemplate jdbc, HandoffAttributionStore attributions) {
+    this.jdbc = jdbc;
+    this.attributions = attributions;
+  }
+
+  /** 一次出现；{@code sourceKind} 为 {@code AGENT} 或 {@code SYSTEM_CHECK}。 */
+  public record Occurrence(
+      String receiverKind,
+      String receiverId,
+      Integer receiverAttemptNo,
+      String sourceKind,
+      String sourceRunId,
+      String acceptedAt) {}
+
+  /** 单轮详情。 */
+  public record Detail(
+      Occurrence occurrence,
+      Column upstream,
+      Column platform,
+      Column receiver,
+      List<String> notes) {}
+
+  public record Column(Map<String, Object> values, List<String> notes) {}
+
+  /** 取该边的全部出现，按 {@code acceptedAt} 降序、同时间按接收标识稳定排序。 */
+  public List<Occurrence> occurrences(String runId, String fromNodeId, String toNodeId) {
+    requireEdge(runId, fromNodeId, toNodeId);
+    var result = new ArrayList<Occurrence>();
+    result.addAll(agentOccurrences(runId, fromNodeId, toNodeId));
+    result.addAll(checkOccurrences(runId, fromNodeId, toNodeId));
+    result.sort(
+        (left, right) -> {
+          int byTime = right.acceptedAt().compareTo(left.acceptedAt());
+          return byTime != 0 ? byTime : left.receiverId().compareTo(right.receiverId());
+        });
+    return List.copyOf(result);
+  }
+
+  /**
+   * 选中一轮并投影三列。
+   *
+   * @param receiverKind {@code AGENT} 或 {@code SYSTEM_CHECK}
+   * @param receiverId Agent 接收为尝试 ID；系统检查接收为 {@code workflow_checks.id}
+   */
+  public Detail detail(
+      String runId,
+      String fromNodeId,
+      String toNodeId,
+      String receiverKind,
+      String receiverId) {
+    var occurrences = occurrences(runId, fromNodeId, toNodeId);
+    var selected =
+        occurrences.stream()
+            .filter(item -> item.receiverKind().equalsIgnoreCase(receiverKind))
+            .filter(item -> item.receiverId().equals(receiverId))
+            .findFirst()
+            .orElseThrow(
+                () ->
+                    new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "指定接收记录不属于当前运行与边。"));
+    return "SYSTEM_CHECK".equalsIgnoreCase(receiverKind) || selected.receiverKind().equals("SYSTEM_CHECK")
+        ? checkDetail(runId, fromNodeId, toNodeId, selected)
+        : agentDetail(runId, fromNodeId, toNodeId, selected);
+  }
+
+  private List<Occurrence> agentOccurrences(String runId, String from, String to) {
+    return jdbc.query(
+        "SELECT h.receiver_attempt_id AS receiver, a.attempt_no AS attempt_no,"
+            + " h.accepted_at AS accepted_at"
+            + " FROM workflow_handoffs h"
+            + " JOIN workflow_attempts a ON a.id = h.receiver_attempt_id"
+            + " JOIN plan_nodes n ON n.id = a.node_id"
+            + " JOIN workflow_plans p ON p.id = n.plan_version_id"
+            + " WHERE p.run_id = ? AND h.dependency_node_id = ? AND a.node_id = ?",
+        (resultSet, index) ->
+            new Occurrence(
+                "AGENT",
+                resultSet.getString("receiver"),
+                resultSet.getInt("attempt_no"),
+                "AGENT",
+                runId,
+                resultSet.getString("accepted_at")),
+        runId,
+        from,
+        to);
+  }
+
+  private List<Occurrence> checkOccurrences(String runId, String from, String to) {
+    return jdbc.query(
+        "SELECT i.check_id AS receiver, c.attempt_no AS attempt_no, c.started_at AS started_at"
+            + " FROM workflow_check_inputs i"
+            + " JOIN workflow_checks c ON c.id = i.check_id"
+            + " JOIN plan_nodes n ON n.id = c.node_id"
+            + " JOIN workflow_plans p ON p.id = n.plan_version_id"
+            + " WHERE p.run_id = ? AND i.dependency_node_id = ? AND c.node_id = ?",
+        (resultSet, index) ->
+            new Occurrence(
+                "SYSTEM_CHECK",
+                resultSet.getString("receiver"),
+                resultSet.getInt("attempt_no"),
+                "SYSTEM_CHECK",
+                runId,
+                resultSet.getString("started_at")),
+        runId,
+        from,
+        to);
+  }
+
+  private Detail agentDetail(String runId, String from, String to, Occurrence occurrence) {
+    var upstream = new LinkedHashMap<String, Object>();
+    upstream.put("sourceRunId", runId);
+    upstream.put("senderAttemptId", senderAttempt(occurrence.receiverId()));
+    var upstreamNotes = new ArrayList<String>();
+    var toolEvidence =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM workflow_handoff_tool_evidence"
+                + " WHERE receiver_attempt_id = ? AND dependency_node_id = ?",
+            Integer.class,
+            occurrence.receiverId(),
+            from);
+    if (toolEvidence == null || toolEvidence == 0)
+      upstreamNotes.add("该次交接未附带工具证据");
+    upstream.put("toolEvidenceCount", toolEvidence == null ? 0 : toolEvidence);
+
+    var attribution = attributions.attribution(occurrence.receiverId(), from).orElse(null);
+    var receiver = new LinkedHashMap<String, Object>();
+    var receiverNotes = new ArrayList<String>();
+    String legacy = "LEGACY_ESTIMATE_ONLY";
+    if (attribution == null) {
+      receiver.put("attribution", legacy);
+      receiver.put("modelCallId", null);
+      receiver.put("injectedChars", 0);
+      receiver.put("estimatedTokens", null);
+      receiver.put("excerptPreview", null);
+      receiverNotes.add("历史运行缺少上下文归因行，只能查看整次 HANDOFF 估算");
+    } else {
+      receiver.put("attribution", attribution.status());
+      receiver.put("modelCallId", attribution.modelCallId());
+      receiver.put("injectedChars", attribution.injectedChars());
+      receiver.put("estimatedTokens", attribution.estimatedTokens());
+      receiver.put("excerptPreview", attribution.excerptPreview());
+      if (!"ACCEPTED_NO_MODEL_CALL".equals(attribution.status()))
+        receiverNotes.add("本迭代尚未接线首调绑定");
+    }
+    boolean purged =
+        attribution != null
+            && attribution.modelCallId() != null
+            && attributions.purged(attribution.modelCallId());
+    receiver.put(
+        "payloadAvailability",
+        attribution == null
+            ? "UNAVAILABLE"
+            : attribution.modelCallId() == null ? "NOT_APPLICABLE" : purged ? "PAYLOAD_PURGED" : "AVAILABLE");
+
+    var platform = new LinkedHashMap<String, Object>();
+    platform.put("handoffChecks", handoffChecks(occurrence.receiverId(), from));
+    platform.put("edgeContract", edgeContract(runId, from, to));
+    var platformNotes = new ArrayList<String>();
+    if (platform.get("edgeContract") == null) platformNotes.add("未声明边契约");
+
+    return new Detail(
+        occurrence,
+        new Column(Map.copyOf(upstream), List.copyOf(upstreamNotes)),
+        new Column(Map.copyOf(platform), List.copyOf(platformNotes)),
+        new Column(Map.copyOf(receiver), List.copyOf(receiverNotes)),
+        List.of("模型首调后的注入状态尚未接入，Agent 接收当前只会显示「已认领未调模型」或历史降级"));
+  }
+
+  private Detail checkDetail(String runId, String from, String to, Occurrence occurrence) {
+    var row =
+        jdbc.query(
+            "SELECT i.source_kind AS source_kind, i.source_attempt_id AS source_attempt_id,"
+                + " i.source_check_id AS source_check_id, i.source_run_id AS source_run_id,"
+                + " c.status AS status, c.summary AS summary, c.attempt_no AS attempt_no"
+                + " FROM workflow_check_inputs i JOIN workflow_checks c ON c.id = i.check_id"
+                + " WHERE i.check_id = ? AND i.dependency_node_id = ?",
+            (resultSet, index) -> {
+              var values = new LinkedHashMap<String, Object>();
+              values.put("sourceKind", resultSet.getString("source_kind"));
+              values.put("sourceAttemptId", resultSet.getString("source_attempt_id"));
+              values.put("sourceCheckId", resultSet.getString("source_check_id"));
+              values.put("sourceRunId", resultSet.getString("source_run_id"));
+              return values;
+            },
+            occurrence.receiverId(),
+            from);
+    var upstreamValues =
+        row.isEmpty() ? new LinkedHashMap<String, Object>() : new LinkedHashMap<>(row.getFirst());
+    var platform =
+        jdbc.query(
+            "SELECT status, summary FROM workflow_checks WHERE id = ?",
+            (resultSet, index) -> {
+              var values = new LinkedHashMap<String, Object>();
+              values.put("checkStatus", resultSet.getString("status"));
+              values.put("checkSummary", resultSet.getString("summary"));
+              return values;
+            },
+            occurrence.receiverId());
+    var receiver = new LinkedHashMap<String, Object>();
+    receiver.put("modelAttribution", "NOT_APPLICABLE");
+    receiver.put("toolFunnel", "NOT_APPLICABLE");
+    receiver.put("tokens", "NOT_APPLICABLE");
+    receiver.put("payloadAvailability", "NOT_APPLICABLE");
+    if (!platform.isEmpty()) receiver.putAll(platform.getFirst());
+    return new Detail(
+        occurrence,
+        new Column(
+            Map.copyOf(upstreamValues),
+            upstreamValues.isEmpty() ? List.of("缺少冻结的检查输入") : List.of()),
+        new Column(Map.of("edgeContract", edgeContract(runId, from, to)), List.of("系统检查接收没有平台闸门差异")),
+        new Column(
+            Map.copyOf(receiver),
+            List.of("系统检查接收不产生 Agent 尝试、模型调用或上下文归因行")),
+        List.of("系统检查接收的模型与工具归因显示为「不适用」"));
+  }
+
+  private String senderAttempt(String receiverAttemptId) {
+    var rows =
+        jdbc.queryForList(
+            "SELECT sender_attempt_id FROM workflow_handoffs WHERE receiver_attempt_id = ?",
+            String.class,
+            receiverAttemptId);
+    return rows.isEmpty() ? null : rows.getFirst();
+  }
+
+  private List<Map<String, Object>> handoffChecks(String receiverAttemptId, String dependency) {
+    return jdbc.query(
+        "SELECT check_id, accepted_at FROM workflow_handoff_checks"
+            + " WHERE receiver_attempt_id = ? AND dependency_node_id = ?",
+        (resultSet, index) -> {
+          var values = new LinkedHashMap<String, Object>();
+          values.put("checkId", resultSet.getString("check_id"));
+          values.put("acceptedAt", resultSet.getString("accepted_at"));
+          return values;
+        },
+        receiverAttemptId,
+        dependency);
+  }
+
+  private Map<String, Object> edgeContract(String runId, String from, String to) {
+    var rows =
+        jdbc.queryForList(
+            "SELECT contract_json, contract_sha256 FROM plan_edge_contracts"
+                + " WHERE run_id = ? AND from_node_id = ? AND to_node_id = ?",
+            runId,
+            from,
+            to);
+    if (rows.isEmpty()) return null;
+    var values = new LinkedHashMap<String, Object>();
+    values.put("contractJson", rows.getFirst().get("contract_json"));
+    values.put("contractSha256", rows.getFirst().get("contract_sha256"));
+    return Map.copyOf(values);
+  }
+
+  /** 运行与边归属校验：节点不属于该运行即 404，避免跨运行读取。 */
+  private void requireEdge(String runId, String fromNodeId, String toNodeId) {
+    Integer count =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM plan_nodes n JOIN workflow_plans p ON p.id = n.plan_version_id"
+                + " WHERE p.run_id = ? AND n.id IN (?, ?)",
+            Integer.class,
+            runId,
+            fromNodeId,
+            toNodeId);
+    if (count == null || count < 2)
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "交接边不属于当前运行。");
+  }
+
+  static String normalizeKind(String receiverKind) {
+    String value = receiverKind == null ? "" : receiverKind.strip().toUpperCase(Locale.ROOT);
+    if (!value.equals("AGENT") && !value.equals("SYSTEM_CHECK"))
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "receiverKind 只能是 AGENT 或 SYSTEM_CHECK。");
+    return value;
+  }
+}

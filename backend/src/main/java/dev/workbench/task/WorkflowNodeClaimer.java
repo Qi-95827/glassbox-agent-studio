@@ -31,6 +31,7 @@ final class WorkflowNodeClaimer {
   private final PlanService plans;
   private final WorkflowRunGuard guard;
   private final WorkflowInputProvider inputs;
+  private final dev.workbench.store.HandoffAttributionStore attributions;
 
   WorkflowNodeClaimer(
       RunStateStore runs,
@@ -41,7 +42,8 @@ final class WorkflowNodeClaimer {
       TransactionTemplate tx,
       PlanService plans,
       WorkflowRunGuard guard,
-      WorkflowInputProvider inputs) {
+      WorkflowInputProvider inputs,
+      dev.workbench.store.HandoffAttributionStore attributions) {
     this.runs = runs;
     this.tasks = tasks;
     this.agents = agents;
@@ -51,6 +53,7 @@ final class WorkflowNodeClaimer {
     this.plans = plans;
     this.guard = guard;
     this.inputs = inputs;
+    this.attributions = attributions;
   }
 
   /** 固定图上的认领、尝试、实例和多来源交接一起提交。 */
@@ -116,6 +119,13 @@ final class WorkflowNodeClaimer {
             for (var evidence : input.toolEvidence())
               records.insertToolEvidence(attemptId, input.dependencyNodeId().toString(), evidence);
           }
+          // 归因行必须与接收回执同事务预插：此时尚未发生模型调用，状态只能是「已认领未调模型」。
+          for (var input : upstream)
+            attributions.accept(
+                attemptId,
+                input.dependencyNodeId().toString(),
+                runId,
+                input.result() == null ? 0 : input.result().length());
 
           var startedRef =
               EventRef.empty()
