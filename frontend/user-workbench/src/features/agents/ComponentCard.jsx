@@ -3,7 +3,15 @@ import StatusChip from '../../components/StatusChip';
 import { googleTokens } from '../../theme/googleTheme';
 
 /** 私有组件卡片：状态、版本与发布动作集中展示。 */
-export default function ComponentCard({ row, children, onEdit, onPublish, onArchive, onVersions }) {
+export default function ComponentCard({
+  row,
+  children,
+  onEdit,
+  onPublish,
+  onArchive,
+  onVersions,
+  extraActions
+}) {
   return (
     <Box
       sx={{
@@ -55,6 +63,7 @@ export default function ComponentCard({ row, children, onEdit, onPublish, onArch
           <Button size="small" color="inherit" onClick={onArchive}>
             归档
           </Button>
+          {extraActions}
         </Stack>
       </Stack>
       <Box sx={{ mt: 1 }}>{children}</Box>

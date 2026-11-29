@@ -57,6 +57,72 @@ class ToolApprovalServiceTest {
   }
 
   @Test
+  void specDriftForcesNewApprovalInsteadOfReusingApprovedOne() {
+    String runId = UUID.randomUUID().toString();
+    String nodeId = UUID.randomUUID().toString();
+    String stableSpec = "a".repeat(64);
+    String driftedSpec = "b".repeat(64);
+    var row =
+        new ToolApprovalRequestEntity(
+            UUID.randomUUID().toString(),
+            runId,
+            nodeId,
+            UUID.randomUUID().toString(),
+            "mcp::files::write",
+            1,
+            "{\"path\":\"a.txt\"}",
+            "HIGH",
+            "外部工具写入",
+            Instant.now().toString(),
+            Instant.now().plusSeconds(60).toString(),
+            stableSpec);
+    row.decide(
+        ToolApprovalStatus.APPROVED,
+        ToolApprovalAction.APPROVE.name(),
+        null,
+        "已批准",
+        Instant.now().toString());
+    when(approvals.findByRunIdOrderByRequestedAtDesc(runId)).thenReturn(List.of(row));
+    when(approvals.save(any()))
+        .thenAnswer(invocation -> invocation.getArgument(0, ToolApprovalRequestEntity.class));
+
+    // 规格摘要未变：复用原批准，不新建审批单。
+    var reused =
+        service.await(
+            runId,
+            UUID.fromString(nodeId),
+            UUID.randomUUID().toString(),
+            "mcp::files::write",
+            1,
+            "{\"path\":\"a.txt\"}",
+            new ToolRiskAssessment(ToolRiskLevel.HIGH, "外部工具写入"),
+            () -> {},
+            stableSpec);
+    assertEquals(ToolApprovalAction.APPROVE, reused.action());
+    verify(approvals, never()).save(any());
+
+    // 规格摘要漂移（如 MCP schema 变更）：不得复用旧批准，必须重建审批单并重新阻塞等待。
+    var failure =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                service.await(
+                    runId,
+                    UUID.fromString(nodeId),
+                    UUID.randomUUID().toString(),
+                    "mcp::files::write",
+                    1,
+                    "{\"path\":\"a.txt\"}",
+                    new ToolRiskAssessment(ToolRiskLevel.HIGH, "外部工具写入"),
+                    () -> {},
+                    driftedSpec));
+    assertTrue(
+        failure.getMessage() != null && failure.getMessage().contains("timed out"),
+        "漂移后应进入新的审批等待并超时，实际：" + failure.getMessage());
+    verify(approvals, times(1)).save(any());
+  }
+
+  @Test
   void rejectRequiresReasonAndRecordsDecision() {
     String runId = UUID.randomUUID().toString();
     var row = pending(runId, UUID.randomUUID().toString(), "mcp::server::write", "{}");

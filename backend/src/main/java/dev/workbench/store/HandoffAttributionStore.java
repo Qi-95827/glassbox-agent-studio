@@ -23,6 +23,21 @@ public class HandoffAttributionStore {
 
   /** 接收尝试认领时预插；重复调用不覆盖已有行（后续调用不得覆盖首调）。 */
   public void accept(String receiverAttemptId, String dependencyNodeId, String runId, int rawChars) {
+    accept(receiverAttemptId, dependencyNodeId, runId, rawChars, null);
+  }
+
+  /**
+   * 预插归因并记录上游正文摘录（最多 200 字符）。
+   *
+   * <p>摘录只用于首调命中判定：最终提示词包含摘录即视为完整注入，否则视为被压缩丢弃；
+   * 小比例改写无法从摘录可靠区分，因此不会伪造 {@code INJECTED_COMPACTED}。
+   */
+  public void accept(
+      String receiverAttemptId,
+      String dependencyNodeId,
+      String runId,
+      int rawChars,
+      String upstreamText) {
     Integer existing =
         jdbc.queryForObject(
             "select count(*) from workflow_handoff_context_attributions"
@@ -36,13 +51,88 @@ public class HandoffAttributionStore {
         "insert into workflow_handoff_context_attributions(receiver_attempt_id,"
             + " dependency_node_id, run_id, model_call_id, attribution_status, raw_chars,"
             + " injected_chars, estimated_tokens, excerpt_preview, created_at, updated_at)"
-            + " values (?,?,?,null,'ACCEPTED_NO_MODEL_CALL',?,0,null,null,?,?)",
+            + " values (?,?,?,null,'ACCEPTED_NO_MODEL_CALL',?,0,null,?,?,?)",
         receiverAttemptId,
         dependencyNodeId,
         runId,
         Math.max(0, rawChars),
+        excerpt(upstreamText),
         now,
         now);
+  }
+
+  /** 摘录上限固定 200 字符，避免把整段交接正文复制进归因表。 */
+  static String excerpt(String upstreamText) {
+    if (upstreamText == null || upstreamText.isBlank()) return null;
+    String stripped = upstreamText.strip();
+    return stripped.length() <= 200 ? stripped : stripped.substring(0, 200);
+  }
+
+  /**
+   * 首调判定结果：状态与本次实际注入的字符数（估算 token 由字符数换算）。
+   *
+   * <p>「完整注入」= 提示词包含完整摘录；「部分注入」= 只包含较短的可见前缀（按最长命中前缀近似保留量）；
+   * 两者都不命中 = 被压缩丢弃。这是近似判定，不解析压缩器内部区间，因此不声称精确。
+   */
+  record FirstCallDecision(String status, int injectedChars) {
+    Integer estimatedTokens() {
+      return injectedChars <= 0 ? 0 : (int) Math.ceil(injectedChars / 4.0);
+    }
+  }
+
+  private static final int[] COMPACTED_PREFIX_STEPS = {120, 80, 40, 20};
+
+  static FirstCallDecision decideFirstCall(String excerpt, String promptText) {
+    if (excerpt == null || excerpt.isBlank() || promptText == null || promptText.isBlank())
+      return new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+    if (promptText.contains(excerpt)) return new FirstCallDecision("INJECTED_FULL", excerpt.length());
+    for (int step : COMPACTED_PREFIX_STEPS) {
+      if (excerpt.length() <= step) continue;
+      String prefix = excerpt.substring(0, step);
+      if (promptText.contains(prefix)) return new FirstCallDecision("INJECTED_COMPACTED", step);
+    }
+    return new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+  }
+
+  /** 兼容旧断言：只返回状态。 */
+  static String decideFirstCallStatus(String excerpt, String promptText) {
+    return decideFirstCall(excerpt, promptText).status();
+  }
+
+  /**
+   * 首次模型调用后回写归因：把该 Agent 的尝试行从「已认领未调模型」推进到实际注入状态。
+   *
+   * <p>尝试通过 {@code agent_id} 反查（一个 Agent 实例只对应一次尝试），只更新仍为
+   * {@code ACCEPTED_NO_MODEL_CALL} 的行，重复调用不会覆盖已绑定的首调。注入字符按判定结果写入，
+   * 估算 token 以「4 字符约 1 token」的保守换算写入 {@code estimated_tokens}，仅用于展示量级。
+   */
+  public int bindFirstModelCall(String agentId, String modelCallId, String promptText) {
+    if (agentId == null || modelCallId == null) return 0;
+    var attempts =
+        jdbc.queryForList(
+            "select id from workflow_attempts where agent_id = ?", String.class, agentId);
+    if (attempts.isEmpty()) return 0;
+    String attemptId = attempts.getFirst();
+    int updated = 0;
+    for (var row : attributionsById(attemptId)) {
+      if (!"ACCEPTED_NO_MODEL_CALL".equals(row.status())) continue;
+      var decision = decideFirstCall(row.excerptPreview(), promptText);
+      int injected = "INJECTED_FULL".equals(decision.status()) ? row.rawChars() : decision.injectedChars();
+      updated +=
+          jdbc.update(
+              "update workflow_handoff_context_attributions set model_call_id = ?,"
+                  + " attribution_status = ?, injected_chars = ?, estimated_tokens = ?, updated_at = ?"
+                  + " where receiver_attempt_id = ? and dependency_node_id = ?"
+                  + " and attribution_status = 'ACCEPTED_NO_MODEL_CALL'",
+              modelCallId,
+              decision.status(),
+              injected,
+              decision.estimatedTokens(),
+              WorkbenchTime.now(),
+              attemptId,
+              row.dependencyNodeId());
+    }
+    return updated;
   }
 
   /** 一条归因行；{@code modelCallId} 为空表示尚未绑定模型调用。 */

@@ -412,6 +412,65 @@ class RunForkServiceTest {
         null);
   }
 
+  @Test
+  void forkPreservesV2ScopeAttemptsAndEdgeContracts() {
+    when(records.runSnapshot(sourceId.toString())).thenReturn(snapshot(RunStatus.COMPLETED));
+    when(records.taskDefinition(taskId.toString())).thenReturn(richTask(ModelMode.USER, true));
+    when(connections.requireEnabledOwned("conn-src")).thenReturn("conn-src");
+    var node = planNode();
+    when(plans.find(sourceId.toString())).thenReturn(List.of(node));
+    when(plans.specsByNode(sourceId.toString())).thenReturn(Map.of(node.id(), spec(node.id())));
+    when(plans.revisionEdges(sourceId.toString())).thenReturn(List.of());
+    when(plans.workflowPlan(sourceId.toString()))
+        .thenReturn(
+            new dev.workbench.framework.workflow.plan.WorkflowPlan(
+                UUID.randomUUID(),
+                1,
+                "plan-candidate",
+                1,
+                false,
+                java.time.Instant.now(),
+                "a".repeat(64),
+                null,
+                dev.workbench.framework.workflow.plan.WorkflowTemplate.Scope.WORKSPACE_READ_ONLY,
+                null,
+                1));
+    var contractStore = mock(dev.workbench.planning.PlanEdgeContractStore.class);
+    when(contractStore.list(sourceId.toString()))
+        .thenReturn(
+            List.of(
+                new dev.workbench.planning.PlanEdgeContractStore.ContractRow(
+                    node.id().toString(), node.id().toString(), "{}", "b".repeat(64))));
+    var forkService =
+        new RunForkService(
+            records,
+            plans,
+            authorization,
+            creations,
+            runs,
+            connections,
+            evidence,
+            forks,
+            costs,
+            iterations,
+            contractStore,
+            null);
+
+    forkService.fork(sourceId.toString(), new RunForkService.Request(null, null, null, null, null));
+
+    var planCaptor =
+        org.mockito.ArgumentCaptor.forClass(
+            dev.workbench.framework.workflow.plan.CandidateRunPlan.class);
+    verify(creations)
+        .persistFromCandidate(any(), any(), any(), anyString(), planCaptor.capture(), any(), any());
+    var forked = planCaptor.getValue();
+    assertEquals(2, forked.schemaVersion(), "分叉必须产出 v2 计划而不是退回 v1");
+    assertEquals("WORKSPACE_READ_ONLY", forked.scopeType());
+    assertEquals(1, forked.maxAttempts(), "分叉必须保留源计划的尝试上限");
+    assertEquals(1, forked.edgeContracts().size(), "分叉必须复制源计划的边契约");
+    assertEquals("b".repeat(64), forked.edgeContracts().getFirst().contractSha256());
+  }
+
   private static dev.workbench.framework.workflow.plan.PlanNodeSpec spec(UUID nodeId) {
     return new dev.workbench.framework.workflow.plan.PlanNodeSpec(
         nodeId,

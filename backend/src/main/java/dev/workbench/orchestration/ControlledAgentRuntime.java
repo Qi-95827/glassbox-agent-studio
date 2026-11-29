@@ -17,6 +17,7 @@ import dev.workbench.store.RunStateStore;
 import dev.workbench.task.CostService;
 import dev.workbench.tool.ToolApprovalService;
 import dev.workbench.workspace.WorkspaceAuthorizationService;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.context.ApplicationEventPublisher;
@@ -40,6 +41,8 @@ final class ControlledAgentRuntime implements AgentRuntime {
   private final String locale;
   private final ToolApprovalService approvals;
   private final ApplicationEventPublisher publisher;
+  /** 交接归因旁路；null 表示当前装配未启用归因回写。 */
+  private final dev.workbench.store.HandoffAttributionStore attributions;
   private AgentAssemblySnapshot.Components assembly;
   private CostService.Reservation costReservation = CostService.Reservation.NONE;
   /** 正文与思考链各持独立的有状态脱敏器：跨帧敏感串不会从两帧缝隙里漏出去。 */
@@ -205,6 +208,40 @@ final class ControlledAgentRuntime implements AgentRuntime {
       ToolApprovalService approvals,
       ApplicationEventPublisher publisher,
       String hitlNodeId) {
+    this(
+        runId,
+        agentId,
+        control,
+        assemblyRecords,
+        runs,
+        evidence,
+        nodePolicy,
+        costs,
+        authorization,
+        traces,
+        locale,
+        approvals,
+        publisher,
+        hitlNodeId,
+        null);
+  }
+
+  ControlledAgentRuntime(
+      String runId,
+      String agentId,
+      RunControl control,
+      AgentAssemblyRecordService assemblyRecords,
+      RunStateStore runs,
+      RunEvidenceRecordService evidence,
+      RunControl.NodePolicy nodePolicy,
+      CostService costs,
+      WorkspaceAuthorizationService authorization,
+      GlassboxTraceStore traces,
+      String locale,
+      ToolApprovalService approvals,
+      ApplicationEventPublisher publisher,
+      String hitlNodeId,
+      dev.workbench.store.HandoffAttributionStore attributions) {
     this.runId = Objects.requireNonNull(runId);
     this.agentId = Objects.requireNonNull(agentId);
     this.control = Objects.requireNonNull(control);
@@ -222,6 +259,19 @@ final class ControlledAgentRuntime implements AgentRuntime {
         hitlNodeId == null || hitlNodeId.isBlank()
             ? (nodePolicy == null ? null : nodePolicy.nodeId().toString())
             : hitlNodeId;
+    this.attributions = attributions;
+  }
+
+  /** 首次模型调用后按摘录命中回写交接归因；没有归因存储时静默跳过。 */
+  private void bindHandoffAttribution(String modelCallId, List<GlassboxModels.PromptMessage> messages) {
+    if (attributions == null || modelCallId == null) return;
+    var prompt = new StringBuilder();
+    for (var message : messages) prompt.append(message.content()).append('\n');
+    try {
+      attributions.bindFirstModelCall(agentId, modelCallId, prompt.toString());
+    } catch (RuntimeException ignored) {
+      // 归因是旁路证据：写入失败不能打断模型结果与运行终态。
+    }
   }
 
   @Override
@@ -387,7 +437,10 @@ final class ControlledAgentRuntime implements AgentRuntime {
     if (traces == null || payload == null) return;
     UUID callId = control.lastModelCallId(agentId);
     if (callId == null) callId = control.currentModelCallId(agentId);
-    if (callId != null) traces.recordModelPayload(runId, callId.toString(), payload);
+    if (callId != null) {
+      traces.recordModelPayload(runId, callId.toString(), payload);
+      bindHandoffAttribution(callId.toString(), payload.requestMessages());
+    }
   }
 
   @Override

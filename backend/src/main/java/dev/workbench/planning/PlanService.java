@@ -45,6 +45,7 @@ public class PlanService implements dev.workbench.framework.workflow.plan.PlanOp
       PlanNodeSpecRepository specStore,
       PlanNodeAgentBindingRepository bindings,
       PlanRevisionEdgeRepository revisionEdgeStore,
+      PlanEdgeContractStore contractStore,
       ObjectMapper json) {
     this.states = states;
     var checkedDefinitions = java.util.Objects.requireNonNull(definitions, "Agent 定义目录不能为空");
@@ -56,7 +57,8 @@ public class PlanService implements dev.workbench.framework.workflow.plan.PlanOp
     var checkedJson = java.util.Objects.requireNonNull(json, "计划 JSON 处理器不能为空");
     this.views =
         new PlanNodeViewMapper(states, checkedSpecStore, bindings, revisionEdgeStore, checkedJson);
-    this.executionGuard = new PlanExecutionGuard(this.views, checkedDefinitions, checkedChecks);
+    this.executionGuard =
+        new PlanExecutionGuard(this.views, checkedDefinitions, checkedChecks, contractStore);
     this.initializer =
         new PlanInitializationWriter(
             factory,
@@ -66,7 +68,8 @@ public class PlanService implements dev.workbench.framework.workflow.plan.PlanOp
             checkedSpecStore,
             bindings,
             revisionEdgeStore,
-            this.views);
+            this.views,
+            contractStore);
   }
 
   /** 兼容旧单元验证：只有内置定义，没有节点 Agent 绑定与反思回边存储。 */
@@ -85,6 +88,7 @@ public class PlanService implements dev.workbench.framework.workflow.plan.PlanOp
         checks,
         graphStore,
         specStore,
+        null,
         null,
         null,
         json);

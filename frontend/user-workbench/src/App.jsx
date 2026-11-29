@@ -16,6 +16,7 @@ import { useI18n } from './i18n/I18nProvider';
 const HomePage = lazy(() => import('./features/tasks/HomePage'));
 const RunHistoryPage = lazy(() => import('./features/runs/RunHistoryPage'));
 const RunDetailPage = lazy(() => import('./features/runs/RunDetailPage'));
+const StudioPage = lazy(() => import('./features/studio/StudioPage'));
 const AgentsPage = lazy(() => import('./features/agents/AgentsPage'));
 const WorkspacesPage = lazy(() => import('./features/workspaces/WorkspacesPage'));
 const EvaluationsPage = lazy(() => import('./features/evaluation/EvalLabPage'));
@@ -53,6 +54,7 @@ export default function App() {
               <Route index element={<HomePage />} />
               <Route path="runs" element={<RunHistoryPage />} />
               <Route path="runs/:runId" element={<RunDetailPage />} />
+              <Route path="studio" element={<StudioPage />} />
               <Route path="agents" element={<AgentsPage />} />
               <Route path="workspaces" element={<WorkspacesPage />} />
               <Route path="evaluations" element={<EvaluationsPage />} />

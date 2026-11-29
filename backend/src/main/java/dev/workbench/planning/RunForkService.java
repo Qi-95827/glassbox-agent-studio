@@ -79,6 +79,8 @@ public class RunForkService {
   private final RunEvidenceRecordService evidence;
   private final RunForkRepository forks;
   private final CostLimitPort costs;
+  /** 边契约只读端口；null 表示当前装配没有契约存储（兼容独立单元验证）。 */
+  private final PlanEdgeContractStore contractsStore;
   private final dev.workbench.store.RunIterationRecordService iterations;
   private final org.springframework.transaction.support.TransactionTemplate tx;
   private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
@@ -96,9 +98,11 @@ public class RunForkService {
       RunForkRepository forks,
       CostLimitPort costs,
       dev.workbench.store.RunIterationRecordService iterations,
+      PlanEdgeContractStore contractsStore,
       org.springframework.transaction.support.TransactionTemplate tx) {
     this.records = records;
     this.plans = plans;
+    this.contractsStore = contractsStore;
     this.workspaceAuthorization = workspaceAuthorization;
     this.taskCreations = taskCreations;
     this.runs = runs;
@@ -108,6 +112,34 @@ public class RunForkService {
     this.costs = costs;
     this.iterations = iterations;
     this.tx = tx;
+  }
+
+  /** 兼容不含边契约存储的完整装配（既有测试与旧调用点）。 */
+  public RunForkService(
+      PlanningRunReader records,
+      PlanService plans,
+      WorkspaceAuthorizationService workspaceAuthorization,
+      CandidateRunPersister taskCreations,
+      CandidateRunDispatcher runs,
+      ModelConnectionService connections,
+      RunEvidenceRecordService evidence,
+      RunForkRepository forks,
+      CostLimitPort costs,
+      dev.workbench.store.RunIterationRecordService iterations,
+      org.springframework.transaction.support.TransactionTemplate tx) {
+    this(
+        records,
+        plans,
+        workspaceAuthorization,
+        taskCreations,
+        runs,
+        connections,
+        evidence,
+        forks,
+        costs,
+        iterations,
+        null,
+        tx);
   }
 
   /** 兼容不涉及调改轮次覆盖的测试构造。 */
@@ -133,6 +165,7 @@ public class RunForkService {
         forks,
         costs,
         iterations,
+        null,
         null);
   }
 
@@ -157,6 +190,7 @@ public class RunForkService {
         evidence,
         forks,
         costs,
+        null,
         null,
         null);
   }
@@ -318,7 +352,46 @@ public class RunForkService {
               acceptance,
               binding(node)));
     }
-    return new CandidateRunPlan(1, digest(planNodes), planNodes, edges(sourceRunId, keysById));
+    var source = plans.workflowPlan(sourceRunId);
+    var budgets = new LinkedHashMap<String, CandidateRunPlan.NodeBudget>();
+    for (PlanNode node : nodes) {
+      var budget = node.budget();
+      if (budget == null) continue;
+      budgets.put(
+          node.key(), new CandidateRunPlan.NodeBudget(budget.maxModelCalls(), budget.maxToolCalls()));
+    }
+    var contracts = new ArrayList<CandidateRunPlan.EdgeContract>();
+    if (contractsStore != null) {
+      for (var row : contractsStore.list(sourceRunId)) {
+        UUID from;
+        UUID to;
+        try {
+          from = UUID.fromString(row.fromNodeId());
+          to = UUID.fromString(row.toNodeId());
+        } catch (IllegalArgumentException invalid) {
+          continue;
+        }
+        String fromKey = keysById.get(from);
+        String toKey = keysById.get(to);
+        if (fromKey == null || toKey == null) continue;
+        contracts.add(
+            new CandidateRunPlan.EdgeContract(
+                fromKey, toKey, row.contractJson(), row.contractSha256()));
+      }
+    }
+    // 分叉必须保留 v2 语义：范围、尝试上限、节点预算与边契约逐项复制，否则补充要求会让摘要与权限悄悄变宽或变窄。
+    // 只有拿不到源计划版本的旧装配（独立单元桩）才退回 v1：生产路径由真实仓储保证非空。
+    if (source == null)
+      return new CandidateRunPlan(1, digest(planNodes), planNodes, edges(sourceRunId, keysById));
+    return new CandidateRunPlan(
+        2,
+        digest(planNodes),
+        planNodes,
+        edges(sourceRunId, keysById),
+        source.scope().name(),
+        source.maxAttempts(),
+        Map.copyOf(budgets),
+        List.copyOf(contracts));
   }
 
   /**

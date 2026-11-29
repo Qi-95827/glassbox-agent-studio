@@ -172,6 +172,48 @@ final class PlanGraphFingerprint {
     }
   }
 
+  /**
+   * 携带蓝图边契约的计划使用 v9：在 v8 摘要之上再绑定规范化契约 JSON 的摘要。
+   *
+   * <p>没有边契约的历史计划直接落到 v8，摘要逐字节保持不变；只有真正存在契约时才切换协议，
+   * 因此既有候选计划、模板计划与恢复计划都不受影响。
+   */
+  static String fingerprint(
+      List<PlanNode> nodes,
+      WorkflowTemplate.Scope scope,
+      String authorization,
+      int maxAttempts,
+      Map<UUID, PlanNodeSpec> specs,
+      Map<UUID, String> bindings,
+      List<PlanService.RevisionEdgeState> revisionEdges,
+      List<dev.workbench.framework.workflow.plan.CandidateRunPlan.EdgeContract> contracts) {
+    if (contracts == null || contracts.isEmpty())
+      return fingerprint(nodes, scope, authorization, maxAttempts, specs, bindings, revisionEdges);
+    String base = fingerprint(nodes, scope, authorization, maxAttempts, specs, bindings, revisionEdges);
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      addField(digest, "workflow-graph-v9");
+      addField(digest, base);
+      addField(digest, Integer.toString(contracts.size()));
+      for (var contract : contracts.stream()
+          .sorted(
+              java.util.Comparator.comparing(
+                      dev.workbench.framework.workflow.plan.CandidateRunPlan.EdgeContract
+                          ::fromNodeKey)
+                  .thenComparing(
+                      dev.workbench.framework.workflow.plan.CandidateRunPlan.EdgeContract
+                          ::toNodeKey))
+          .toList()) {
+        addField(digest, contract.fromNodeKey());
+        addField(digest, contract.toNodeKey());
+        addField(digest, contract.contractSha256());
+      }
+      return HexFormat.of().formatHex(digest.digest());
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("无法计算工作流图摘要。", e);
+    }
+  }
+
   /** 先写 UTF-8 字节长度再写内容，避免相邻字段拼接产生歧义。 */
   private static void addField(MessageDigest digest, String field) {
     byte[] bytes = field.getBytes(StandardCharsets.UTF_8);

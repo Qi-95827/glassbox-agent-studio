@@ -151,4 +151,65 @@ class PrivateToolSecretServiceTest {
     assertEquals(1, headers.size());
     assertEquals("k", headers.get("X-Api-Key"));
   }
+
+  @Test
+  void rotationWaitsForInFlightCallThatHoldsTheReadLock() throws Exception {
+    service.rotate("tool-lock", "{\"headers\":{\"X-Api-Key\":\"sk-old\"}}", "sk-****old");
+    var lock = service.lockFor("tool-lock");
+    var inFlightStarted = new java.util.concurrent.CountDownLatch(1);
+    var releaseInFlight = new java.util.concurrent.CountDownLatch(1);
+    var rotationDone = new java.util.concurrent.CountDownLatch(1);
+    var inFlightHeaders = new java.util.concurrent.atomic.AtomicReference<Map<String, String>>();
+
+    var callerFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+    var caller =
+        new Thread(
+            () -> {
+              lock.readLock().lock();
+              try {
+                inFlightHeaders.set(service.headers("tool-lock", 1));
+                inFlightStarted.countDown();
+                releaseInFlight.await(10, java.util.concurrent.TimeUnit.SECONDS);
+              } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+              } catch (Throwable failure) {
+                callerFailure.set(failure);
+                inFlightStarted.countDown();
+              } finally {
+                lock.readLock().unlock();
+              }
+            });
+    caller.start();
+    assertTrue(inFlightStarted.await(5, java.util.concurrent.TimeUnit.SECONDS), "在途调用未启动："
+        + callerFailure.get());
+    assertEquals(
+        "sk-old",
+        inFlightHeaders.get() == null ? null : inFlightHeaders.get().get("X-Api-Key"),
+        "在途调用必须拿到发起时的版本，异常：" + callerFailure.get());
+
+    var rotationFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+    var rotator =
+        new Thread(
+            () -> {
+              try {
+                service.rotate("tool-lock", "{\"headers\":{\"X-Api-Key\":\"sk-new\"}}", "sk-****new");
+              } catch (Throwable failure) {
+                rotationFailure.set(failure);
+              } finally {
+                rotationDone.countDown();
+              }
+            });
+    rotator.start();
+    assertTrue(
+        !rotationDone.await(200, java.util.concurrent.TimeUnit.MILLISECONDS),
+        "轮换必须等待在途调用释放读锁，不能抢在发送前撤销旧版本");
+
+    releaseInFlight.countDown();
+    assertTrue(rotationDone.await(10, java.util.concurrent.TimeUnit.SECONDS), "释放读锁后轮换应完成");
+    caller.join(5000);
+    rotator.join(5000);
+    assertEquals(2, service.versions("tool-lock").size(), "轮换应产生新版本并保留历史");
+    assertThrows(RuntimeException.class, () -> service.headers("tool-lock", 1));
+    assertEquals("sk-new", service.headers("tool-lock", 2).get("X-Api-Key"));
+  }
 }

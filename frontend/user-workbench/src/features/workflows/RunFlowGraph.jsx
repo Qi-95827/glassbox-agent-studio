@@ -256,7 +256,8 @@ function FlowCanvas({
   streamingNodeId,
   onSelectNode,
   onSelectEdge,
-  onSelectRevisionEdge
+  onSelectRevisionEdge,
+  onOpenHandoff
 }) {
   const { t } = useI18n();
   const theme = useTheme();
@@ -272,6 +273,14 @@ function FlowCanvas({
   const handleRevisionEdgeSelect = useCallback(
     revisionEdge => onSelectRevisionEdge?.(revisionEdge),
     [onSelectRevisionEdge]
+  );
+  // 双击依赖边才打开交接透视：单击仍然只做「定位下游节点」，避免一个动作同时改两处选中态。
+  const handleEdgeDoubleClick = useCallback(
+    (_, edge) => {
+      const picked = edgeSelection(edge);
+      if (picked.edge) onOpenHandoff?.(picked.edge);
+    },
+    [onOpenHandoff]
   );
 
   const positions = useMemo(
@@ -391,6 +400,7 @@ function FlowCanvas({
         edges={graphEdges}
         nodeTypes={nodeTypes}
         onNodeClick={(_, node) => handleSelect(node.id)}
+        onEdgeDoubleClick={handleEdgeDoubleClick}
         onEdgeClick={(_, edge) => {
           // 依赖边与反思回边是两种语义：反思回边没有 fromNodeId/toNodeId，
           // 若沿用依赖边的 data.edge 约定会把 undefined 传给页面并直接抛 TypeError。

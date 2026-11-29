@@ -14,6 +14,8 @@ import WorkbenchDialog from '../../components/WorkbenchDialog';
 import { agentsApi } from '../../api/agents';
 import { useToast } from '../../components/ToastProvider';
 import { useQueryClient } from '@tanstack/react-query';
+import AgentSpecSections from './AgentSpecSections';
+import ToolSpecSections from './ToolSpecSections';
 
 const empty = {
   skill: {
@@ -28,7 +30,12 @@ const empty = {
     name: '',
     description: '',
     executorKind: 'SEARCH',
-    fileExtensions: '.jsx, .tsx'
+    fileExtensions: '.jsx, .tsx',
+    specProtocol: 'private-tool-v1',
+    riskLevel: 'LOW',
+    configJson: '',
+    secretJson: '',
+    secretMaskedSummary: ''
   },
   agent: {
     name: '',
@@ -42,7 +49,13 @@ const empty = {
     skillIds: [],
     toolIds: [],
     skillPins: {},
-    toolPins: {}
+    toolPins: {},
+    // 新建默认 v2：按白名单精确授予；编辑历史 v1 Agent 时沿用其协议，避免一次编辑就静默降权。
+    specProtocol: 'private-agent-v2',
+    builtinTools: [],
+    mcpTools: [],
+    defaultBudget: null,
+    promptSections: { context: '', method: '', constraints: '', output: '' }
   }
 };
 
@@ -60,7 +73,8 @@ export default function ComponentDialog({
   skills = [],
   tools = [],
   onClose,
-  onSaved
+  onSaved,
+  onRotateSecret
 }) {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -79,7 +93,13 @@ export default function ComponentDialog({
       setForm({
         ...empty.tool,
         ...initial,
-        fileExtensions: (initial.fileExtensions ?? []).join(', ')
+        fileExtensions: (initial.fileExtensions ?? []).join(', '),
+        specProtocol: initial.specProtocol || 'private-tool-v1',
+        riskLevel: initial.riskLevel || 'LOW',
+        configJson: initial.configJson || '',
+        // 凭据明文永不回填：保存后服务端只返回掩码摘要与版本号。
+        secretJson: '',
+        secretMaskedSummary: ''
       });
       return;
     }
@@ -98,7 +118,12 @@ export default function ComponentDialog({
         skillIds: (initial.skills ?? []).map(item => item.id),
         toolIds: (initial.tools ?? []).map(item => item.id),
         skillPins,
-        toolPins
+        toolPins,
+        specProtocol: initial.specProtocol || 'private-agent-v1',
+        builtinTools: initial.builtinTools ?? [],
+        mcpTools: initial.mcpTools ?? [],
+        defaultBudget: initial.defaultBudget ?? null,
+        promptSections: initial.promptSections ?? empty.agent.promptSections
       });
       return;
     }
@@ -106,6 +131,7 @@ export default function ComponentDialog({
   }, [open, type, initial]);
 
   const update = (field, value) => setForm(previous => ({ ...previous, [field]: value }));
+  const updateMany = patch => setForm(previous => ({ ...previous, ...patch }));
 
   const save = async () => {
     if (!form.name?.trim()) {
@@ -127,6 +153,8 @@ export default function ComponentDialog({
         if (initial?.id) await agentsApi.updateSkill(initial.id, payload);
         else await agentsApi.createSkill(payload);
       } else if (type === 'tool') {
+        const isHttp = form.executorKind === 'HTTP';
+        const isWrite = form.executorKind === 'WRITE';
         const payload = {
           name: form.name,
           description: form.description,
@@ -134,7 +162,15 @@ export default function ComponentDialog({
           fileExtensions: String(form.fileExtensions)
             .split(',')
             .map(item => item.trim())
-            .filter(Boolean)
+            .filter(Boolean),
+          specProtocol: isHttp || isWrite ? 'private-tool-v2' : 'private-tool-v1',
+          riskLevel: form.riskLevel || 'LOW',
+          configJson: isHttp ? form.configJson : null,
+          // 空字符串表示「这次不改凭据」：只在真正填写时提交一次明文。
+          secretJson: form.secretJson?.trim() ? form.secretJson.trim() : null,
+          secretMaskedSummary: form.secretMaskedSummary?.trim()
+            ? form.secretMaskedSummary.trim()
+            : null
         };
         if (initial?.id) await agentsApi.updateTool(initial.id, payload);
         else await agentsApi.createTool(payload);
@@ -151,8 +187,21 @@ export default function ComponentDialog({
           skills: form.skillIds.map(id => ({ id, version: form.skillPins?.[id] ?? null })),
           tools: form.toolIds.map(id => ({ id, version: form.toolPins?.[id] ?? null }))
         };
-        if (initial?.id) await agentsApi.updateAgent(initial.id, payload);
-        else await agentsApi.createAgent(payload);
+        // v1 只声明旧字段：任何非 null 的 v2 字段都会让服务端把该 Agent 升级成 v2，
+        // 那会改变运行期的内置工具授予，因此必须在协议为 v1 时整段省略。
+        const withSpec =
+          form.specProtocol === 'private-agent-v2'
+            ? {
+                ...payload,
+                specProtocol: 'private-agent-v2',
+                builtinTools: form.builtinTools ?? [],
+                mcpTools: form.mcpTools ?? [],
+                defaultBudget: form.defaultBudget ?? null,
+                promptSections: form.promptSections ?? null
+              }
+            : { ...payload, specProtocol: 'private-agent-v1' };
+        if (initial?.id) await agentsApi.updateAgent(initial.id, withSpec);
+        else await agentsApi.createAgent(withSpec);
       }
       queryClient.invalidateQueries({ queryKey: ['my-skills'] });
       queryClient.invalidateQueries({ queryKey: ['my-tools'] });
@@ -231,7 +280,8 @@ export default function ComponentDialog({
         {type === 'tool' && (
           <>
             <Alert severity="info">
-              首批私有工具只使用受信只读执行器；扩展名过滤在任务与节点的授权文件范围内再次收窄，不能扩大文件权限。
+              只读执行器（读取 / 搜索）沿用 v1；受控写入与受控 HTTP 使用
+              v2，必须声明扩展名、风险等级与冻结配置。 任何执行器都不能扩大任务与节点的授权范围。
             </Alert>
             <TextField
               label="说明"
@@ -239,24 +289,22 @@ export default function ComponentDialog({
               value={form.description}
               onChange={event => update('description', event.target.value)}
             />
-
-            <TextField
-              select
-              size="small"
-              label="执行器"
-              value={form.executorKind}
-              onChange={event => update('executorKind', event.target.value)}
-            >
-              <MenuItem value="SEARCH">授权搜索（固定查询方式）</MenuItem>
-              <MenuItem value="READ">授权读取</MenuItem>
-            </TextField>
-            <TextField
-              label="允许的扩展名"
-              size="small"
-              value={form.fileExtensions}
-              onChange={event => update('fileExtensions', event.target.value)}
-              helperText="逗号分隔，例如 .jsx, .tsx；留空表示服从授权范围。"
+            <ToolSpecSections
+              value={form}
+              onChange={updateMany}
+              existingSecretVersion={initial?.secretVersion ?? null}
+              existingMaskedSummary={initial?.secretMaskedSummary ?? null}
+              onRotateSecret={initial?.id ? () => onRotateSecret?.(initial) : undefined}
             />
+            {form.executorKind !== 'HTTP' && (
+              <TextField
+                label="允许的扩展名"
+                size="small"
+                value={form.fileExtensions}
+                onChange={event => update('fileExtensions', event.target.value)}
+                helperText="逗号分隔，例如 .jsx, .tsx；留空表示服从授权范围。"
+              />
+            )}
           </>
         )}
 
@@ -414,6 +462,8 @@ export default function ComponentDialog({
             <Typography variant="caption" color="text.secondary">
               未选择发布版本时，保存草稿会记录当时最新版本；发布后不可修改该版本。
             </Typography>
+
+            <AgentSpecSections value={form} onChange={updateMany} />
           </>
         )}
       </Stack>

@@ -89,6 +89,10 @@ public class PlanNodeEntity {
   @Column(name = "max_node_tool_calls")
   private Integer maxNodeToolCalls;
 
+  /** 节点模型覆盖 JSON（仅 v2 蓝图计划使用）；执行链按语义逐项复核后再生效。 */
+  @Column(name = "model_override_json", length = 500)
+  private String modelOverrideJson;
+
   @Enumerated(EnumType.STRING)
   @JdbcTypeCode(SqlTypes.VARCHAR)
   @Column(name = "node_kind", nullable = false, length = 30)
@@ -230,6 +234,14 @@ public class PlanNodeEntity {
 
   public void setMaxNodeToolCalls(Integer maxNodeToolCalls) {
     this.maxNodeToolCalls = maxNodeToolCalls;
+  }
+
+  public String getModelOverrideJson() {
+    return modelOverrideJson;
+  }
+
+  public void setModelOverrideJson(String modelOverrideJson) {
+    this.modelOverrideJson = modelOverrideJson;
   }
 
   public PlanNodeKind getNodeKind() {

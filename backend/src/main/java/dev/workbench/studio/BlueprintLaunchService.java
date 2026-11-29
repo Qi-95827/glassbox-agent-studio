@@ -50,6 +50,8 @@ public class BlueprintLaunchService {
   private final AgentDefinitionCatalog definitions;
   private final BlueprintRunLauncher launcher;
   private final dev.workbench.store.RunRecordReadPort records;
+  /** BYOK 连接复核：user 覆盖必须在启动前确认已启用且归属当前用户。 */
+  private final dev.workbench.modelconnection.ModelConnectionService connections;
   private final ObjectMapper json;
 
   public BlueprintLaunchService(
@@ -61,6 +63,7 @@ public class BlueprintLaunchService {
       AgentDefinitionCatalog definitions,
       BlueprintRunLauncher launcher,
       dev.workbench.store.RunRecordReadPort records,
+      dev.workbench.modelconnection.ModelConnectionService connections,
       ObjectMapper json) {
     this.blueprints = blueprints;
     this.store = store;
@@ -70,6 +73,7 @@ public class BlueprintLaunchService {
     this.definitions = definitions;
     this.launcher = launcher;
     this.records = records;
+    this.connections = connections;
     this.json = json;
   }
 
@@ -101,13 +105,14 @@ public class BlueprintLaunchService {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "写入蓝图必须指定工作区。");
     var expanded = expand(snapshot, workspaceId);
     requireDisjointWrites(expanded);
+    requireOwnedModelConnections(snapshot);
     var prepared =
         authorizations.prepare(
             workspaceId,
             expanded.allFiles(),
             List.of(),
             List.of());
-    var plan = plan(snapshot, expanded);
+    var plan = plan(snapshot, expanded, scopeType, blueprintId, version, versionRow.graphSha256());
     var task =
         task(
             request,
@@ -194,7 +199,8 @@ public class BlueprintLaunchService {
     }
   }
 
-  private CandidateRunPlan plan(Draft snapshot, Expanded expanded) {
+  private CandidateRunPlan plan(
+      Draft snapshot, Expanded expanded, String scopeType, String blueprintId, int version, String graphSha256) {
     var nodes = new ArrayList<CandidateRunPlan.Node>();
     var dependencies = dependencyMap(snapshot);
     for (var node : snapshot.nodes()) {
@@ -208,7 +214,8 @@ public class BlueprintLaunchService {
           new CandidateRunPlan.Node(
               node.key(),
               node.label(),
-              node.semanticRole(),
+              // 阶段键会进入工作流步骤校验（只允许小写与连字符），语义角色必须在此归一。
+              node.semanticRole().toLowerCase(java.util.Locale.ROOT),
               definitionRef(node),
               dependencies.getOrDefault(node.key(), List.of()),
               expanded.reads().get(node.key()),
@@ -223,8 +230,70 @@ public class BlueprintLaunchService {
                     new dev.workbench.framework.workflow.plan.RevisionEdge(
                         edge.reviewer(), edge.target(), edge.maxRevisions()))
             .toList();
+    var budgets = new LinkedHashMap<String, CandidateRunPlan.NodeBudget>();
+    for (var node : snapshot.nodes()) {
+      var budget = node.budget();
+      if (budget == null) continue;
+      if (budget.maxModelCalls() == null && budget.maxToolCalls() == null) continue;
+      budgets.put(
+          node.key(),
+          new CandidateRunPlan.NodeBudget(budget.maxModelCalls(), budget.maxToolCalls()));
+    }
+    var contracts = new ArrayList<CandidateRunPlan.EdgeContract>();
+    for (var edge : snapshot.edges()) {
+      if (edge.handoffContract() == null) continue;
+      String contractJson =
+          dev.workbench.framework.tool.CanonicalJson.canonical(
+              json, json.valueToTree(edge.handoffContract()));
+      contracts.add(
+          new CandidateRunPlan.EdgeContract(
+              edge.from(),
+              edge.to(),
+              contractJson,
+              dev.workbench.framework.tool.CanonicalJson.sha256(contractJson)));
+    }
+    var modelOverrides = new LinkedHashMap<String, CandidateRunPlan.ModelOverride>();
+    for (var node : snapshot.nodes()) {
+      var override = node.modelOverride();
+      if (override == null || override.mode() == null || override.mode().isBlank()) continue;
+      modelOverrides.put(
+          node.key(),
+          new CandidateRunPlan.ModelOverride(override.mode(), override.connectionId()));
+    }
     return new CandidateRunPlan(
-        1, BlueprintGraph.digest(json, snapshot), nodes, revisionEdges);
+        2,
+        BlueprintGraph.digest(json, snapshot),
+        nodes,
+        revisionEdges,
+        scopeType,
+        snapshot.maxAttempts() == null ? 2 : snapshot.maxAttempts(),
+        Map.copyOf(budgets),
+        List.copyOf(contracts),
+        new CandidateRunPlan.Source(blueprintId, version, graphSha256),
+        Map.copyOf(modelOverrides));
+  }
+
+  /**
+   * user 模式覆盖必须在启动前复核 BYOK 连接：未启用或不属于当前用户时返回 422，禁止把请求落到别人的密钥。
+   *
+   * <p>这里只做归属与启用状态复核；具体模型兼容性与计价绑定仍由运行期连接解析负责。
+   */
+  private void requireOwnedModelConnections(Draft snapshot) {
+    for (var node : snapshot.nodes()) {
+      var override = node.modelOverride();
+      if (override == null || override.mode() == null) continue;
+      if (!"user".equalsIgnoreCase(override.mode().strip())) continue;
+      if (override.connectionId() == null || override.connectionId().isBlank())
+        throw new ResponseStatusException(
+            HttpStatus.UNPROCESSABLE_ENTITY, "节点「" + node.label() + "」的 user 模型覆盖缺少连接。");
+      try {
+        connections.requireEnabledOwned(override.connectionId());
+      } catch (RuntimeException rejected) {
+        throw new ResponseStatusException(
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            "节点「" + node.label() + "」的模型连接不可用或不属于当前用户。");
+      }
+    }
   }
 
   /** 边方向：{@code from -> to} 表示 to 依赖 from。 */

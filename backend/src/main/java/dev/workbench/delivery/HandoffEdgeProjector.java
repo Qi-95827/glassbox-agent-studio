@@ -96,25 +96,49 @@ public class HandoffEdgeProjector {
   }
 
   private List<Occurrence> agentOccurrences(String runId, String from, String to) {
-    return jdbc.query(
-        "SELECT h.receiver_attempt_id AS receiver, a.attempt_no AS attempt_no,"
-            + " h.accepted_at AS accepted_at"
-            + " FROM workflow_handoffs h"
-            + " JOIN workflow_attempts a ON a.id = h.receiver_attempt_id"
-            + " JOIN plan_nodes n ON n.id = a.node_id"
-            + " JOIN workflow_plans p ON p.id = n.plan_version_id"
-            + " WHERE p.run_id = ? AND h.dependency_node_id = ? AND a.node_id = ?",
-        (resultSet, index) ->
-            new Occurrence(
-                "AGENT",
-                resultSet.getString("receiver"),
-                resultSet.getInt("attempt_no"),
-                "AGENT",
-                runId,
-                resultSet.getString("accepted_at")),
-        runId,
-        from,
-        to);
+    var result = new ArrayList<Occurrence>();
+    result.addAll(
+        jdbc.query(
+            "SELECT h.receiver_attempt_id AS receiver, a.attempt_no AS attempt_no,"
+                + " h.accepted_at AS accepted_at"
+                + " FROM workflow_handoffs h"
+                + " JOIN workflow_attempts a ON a.id = h.receiver_attempt_id"
+                + " JOIN plan_nodes n ON n.id = a.node_id"
+                + " JOIN workflow_plans p ON p.id = n.plan_version_id"
+                + " WHERE p.run_id = ? AND h.dependency_node_id = ? AND a.node_id = ?",
+            (resultSet, index) ->
+                new Occurrence(
+                    "AGENT",
+                    resultSet.getString("receiver"),
+                    resultSet.getInt("attempt_no"),
+                    "AGENT",
+                    runId,
+                    resultSet.getString("accepted_at")),
+            runId,
+            from,
+            to));
+    // 系统检查产出交给下游 Agent 时使用独立收据表：必须同样计入 Agent 接收轮次，否则来源被误标成 Agent。
+    result.addAll(
+        jdbc.query(
+            "SELECT hc.receiver_attempt_id AS receiver, a.attempt_no AS attempt_no,"
+                + " hc.accepted_at AS accepted_at"
+                + " FROM workflow_handoff_checks hc"
+                + " JOIN workflow_attempts a ON a.id = hc.receiver_attempt_id"
+                + " JOIN plan_nodes n ON n.id = a.node_id"
+                + " JOIN workflow_plans p ON p.id = n.plan_version_id"
+                + " WHERE p.run_id = ? AND hc.dependency_node_id = ? AND a.node_id = ?",
+            (resultSet, index) ->
+                new Occurrence(
+                    "AGENT",
+                    resultSet.getString("receiver"),
+                    resultSet.getInt("attempt_no"),
+                    "SYSTEM_CHECK",
+                    runId,
+                    resultSet.getString("accepted_at")),
+            runId,
+            from,
+            to));
+    return List.copyOf(result);
   }
 
   private List<Occurrence> checkOccurrences(String runId, String from, String to) {
@@ -192,9 +216,9 @@ public class HandoffEdgeProjector {
 
     return new Detail(
         occurrence,
-        new Column(Map.copyOf(upstream), List.copyOf(upstreamNotes)),
-        new Column(Map.copyOf(platform), List.copyOf(platformNotes)),
-        new Column(Map.copyOf(receiver), List.copyOf(receiverNotes)),
+        new Column(java.util.Collections.unmodifiableMap(upstream), List.copyOf(upstreamNotes)),
+        new Column(java.util.Collections.unmodifiableMap(platform), List.copyOf(platformNotes)),
+        new Column(java.util.Collections.unmodifiableMap(receiver), List.copyOf(receiverNotes)),
         List.of("模型首调后的注入状态尚未接入，Agent 接收当前只会显示「已认领未调模型」或历史降级"));
   }
 
@@ -234,14 +258,17 @@ public class HandoffEdgeProjector {
     receiver.put("tokens", "NOT_APPLICABLE");
     receiver.put("payloadAvailability", "NOT_APPLICABLE");
     if (!platform.isEmpty()) receiver.putAll(platform.getFirst());
+    var platformColumn = new LinkedHashMap<String, Object>();
+    platformColumn.put("edgeContract", edgeContract(runId, from, to));
     return new Detail(
         occurrence,
         new Column(
-            Map.copyOf(upstreamValues),
+            java.util.Collections.unmodifiableMap(upstreamValues),
             upstreamValues.isEmpty() ? List.of("缺少冻结的检查输入") : List.of()),
-        new Column(Map.of("edgeContract", edgeContract(runId, from, to)), List.of("系统检查接收没有平台闸门差异")),
         new Column(
-            Map.copyOf(receiver),
+            java.util.Collections.unmodifiableMap(platformColumn), List.of("系统检查接收没有平台闸门差异")),
+        new Column(
+            java.util.Collections.unmodifiableMap(receiver),
             List.of("系统检查接收不产生 Agent 尝试、模型调用或上下文归因行")),
         List.of("系统检查接收的模型与工具归因显示为「不适用」"));
   }
@@ -281,7 +308,7 @@ public class HandoffEdgeProjector {
     var values = new LinkedHashMap<String, Object>();
     values.put("contractJson", rows.getFirst().get("contract_json"));
     values.put("contractSha256", rows.getFirst().get("contract_sha256"));
-    return Map.copyOf(values);
+    return java.util.Collections.unmodifiableMap(values);
   }
 
   /** 运行与边归属校验：节点不属于该运行即 404，避免跨运行读取。 */

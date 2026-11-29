@@ -92,6 +92,7 @@ import reactor.core.publisher.Flux;
 class WorkbenchIntegrationTest {
   @Autowired RunService service;
   @Autowired RunRecordService repo;
+  @Autowired dev.workbench.delivery.HandoffEdgeProjector handoffs;
   @Autowired WorkflowExecutionService workflowRuns;
   @Autowired WorkflowRecoveryService recovery;
   @Autowired JdbcTemplate db;
@@ -601,6 +602,41 @@ class WorkbenchIntegrationTest {
     var report = reports.render(id);
     assertTrue(report.contains("计划、检查与调用统计"));
     assertTrue(report.contains("authorized-read-evidence@1"));
+
+    // 交接透视必须区分「系统检查接收」与「Agent 接收检查产出」两类轮次，并如实标注模型归因为不适用。
+    var checkEdge =
+        handoffs.occurrences(id, nodes.get(0).id().toString(), nodes.get(1).id().toString());
+    assertEquals(1, checkEdge.size(), "检查节点必须恰好接收一次上游交接");
+    assertEquals("SYSTEM_CHECK", checkEdge.getFirst().receiverKind());
+    var checkDetail =
+        handoffs.detail(
+            id,
+            nodes.get(0).id().toString(),
+            nodes.get(1).id().toString(),
+            "SYSTEM_CHECK",
+            checkEdge.getFirst().receiverId());
+    assertEquals("NOT_APPLICABLE", checkDetail.receiver().values().get("modelAttribution"));
+    assertEquals("NOT_APPLICABLE", checkDetail.receiver().values().get("toolFunnel"));
+    var summaryEdge =
+        handoffs.occurrences(id, nodes.get(1).id().toString(), nodes.get(2).id().toString());
+    assertEquals(1, summaryEdge.size(), "汇总节点必须恰好接收一次检查产出");
+    assertEquals("AGENT", summaryEdge.getFirst().receiverKind());
+    assertEquals(
+        "SYSTEM_CHECK",
+        summaryEdge.getFirst().sourceKind(),
+        "检查产出的来源必须标为系统检查，不能伪造成 Agent");
+    var summaryDetail =
+        handoffs.detail(
+            id,
+            nodes.get(1).id().toString(),
+            nodes.get(2).id().toString(),
+            "AGENT",
+            summaryEdge.getFirst().receiverId());
+    // 检查产出同样参与首调归因：认领期写归因行、首调后按摘录命中的结果推进，而不是降级为整次估算。
+    assertEquals(
+        "INJECTED_FULL",
+        summaryDetail.receiver().values().get("attribution"),
+        "检查产出的接收在首调后必须给出实际注入状态");
   }
 
   @Test

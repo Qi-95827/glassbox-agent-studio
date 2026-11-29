@@ -17,6 +17,9 @@ import VersionHistoryDialog from './VersionHistoryDialog';
 import AgentCatalogDialog from './AgentCatalogDialog';
 import AgentDraftDialog from './AgentDraftDialog';
 import AccountsPanel from './AccountsPanel';
+import FunnelPreviewDialog from './FunnelPreviewDialog';
+import RecipeDialog from './RecipeDialog';
+import RotateSecretDialog from './RotateSecretDialog';
 import { googleTokens } from '../../theme/googleTheme';
 import { useI18n } from '../../i18n/I18nProvider';
 
@@ -52,6 +55,10 @@ export default function AgentsPage() {
   const [versions, setVersions] = useState(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [draftOpen, setDraftOpen] = useState(false);
+  // V7：漏斗预览、无密钥配方与凭据轮换都是独立弹窗，避免把主编辑弹窗撑成巨型表单。
+  const [funnelAgent, setFunnelAgent] = useState(null);
+  const [recipeAgent, setRecipeAgent] = useState(null);
+  const [rotateTool, setRotateTool] = useState(null);
 
   usePageChrome({ trail: [{ label: t('nav.workspace') }, { label: t('nav.agents') }] });
 
@@ -158,6 +165,16 @@ export default function AgentsPage() {
                   onPublish={() => act('agent', row.id, 'publish', t('agents.published'))}
                   onArchive={() => act('agent', row.id, 'archive', t('agents.archived'))}
                   onVersions={() => setVersions({ type: 'agent', id: row.id })}
+                  extraActions={
+                    <>
+                      <Button size="small" color="inherit" onClick={() => setFunnelAgent(row)}>
+                        {t('agents.funnel.open')}
+                      </Button>
+                      <Button size="small" color="inherit" onClick={() => setRecipeAgent(row)}>
+                        {t('agents.recipe.open')}
+                      </Button>
+                    </>
+                  }
                 >
                   <Typography variant="body2" color="text.secondary" sx={{ mb: 0.75 }}>
                     {row.description || t('agents.noDescription')}
@@ -363,8 +380,8 @@ export default function AgentsPage() {
 
             <Alert severity="info" sx={{ mb: 2 }}>
               {isEnglish
-                ? 'Initial private tools use trusted read-only executors (search / read); write capabilities remain managed by system-controlled tools.'
-                : '首批私有工具只使用受信只读执行器（搜索 / 读取）；写入能力仍由系统受控工具完成。'}
+                ? 'Read-only executors keep the v1 protocol; controlled WRITE and HTTP use v2 with a frozen config, risk level and encrypted credential. No executor can widen the task or node authorization scope.'
+                : '只读执行器沿用 v1；受控写入与受控 HTTP 使用 v2，需冻结配置、声明风险等级并加密保存凭据。任何执行器都不能扩大任务与节点的授权范围。'}
             </Alert>
             <Stack spacing={1.5}>
               {toolRows.map(row => (
@@ -384,6 +401,13 @@ export default function AgentsPage() {
                     act('tool', row.id, 'archive', isEnglish ? 'Tool archived' : '工具已归档')
                   }
                   onVersions={() => setVersions({ type: 'tool', id: row.id })}
+                  extraActions={
+                    row.executorKind === 'HTTP' ? (
+                      <Button size="small" color="inherit" onClick={() => setRotateTool(row)}>
+                        {t('agents.tool.rotateSecret')}
+                      </Button>
+                    ) : null
+                  }
                 >
                   <Typography variant="body2" color="text.secondary">
                     {row.description || (isEnglish ? 'No description' : '未填写说明')}
@@ -443,6 +467,25 @@ export default function AgentsPage() {
         skills={skillRows}
         tools={toolRows}
         onClose={() => setEditor(null)}
+        onRotateSecret={tool => setRotateTool(tool)}
+      />
+
+      <FunnelPreviewDialog
+        open={Boolean(funnelAgent)}
+        agent={funnelAgent}
+        onClose={() => setFunnelAgent(null)}
+      />
+
+      <RecipeDialog
+        open={Boolean(recipeAgent)}
+        agent={recipeAgent}
+        onClose={() => setRecipeAgent(null)}
+      />
+
+      <RotateSecretDialog
+        open={Boolean(rotateTool)}
+        tool={rotateTool}
+        onClose={() => setRotateTool(null)}
       />
 
       <VersionHistoryDialog

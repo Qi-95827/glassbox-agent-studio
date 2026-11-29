@@ -133,6 +133,27 @@ class PrivateToolSpecTest {
   }
 
   @Test
+  void emptySpecSetYieldsZeroGrantsForEveryRole() {
+    for (var role : AgentRole.values()) {
+      var resolution =
+          PrivateToolGrants.resolve(role, List.of(), List.of("src/a.java"), List.of("src/a.java"));
+      assertTrue(resolution.granted().isEmpty(), role + " 空集必须授予 0 个工具");
+      assertTrue(resolution.cropped().isEmpty(), role + " 空集不应产生裁剪记录");
+    }
+  }
+
+  @Test
+  void croppedSpecsAreObservableAndNeverGranted() {
+    var write = spec("WRITE", "LOW", List.of(".java"), null, null);
+    var resolution =
+        PrivateToolGrants.resolve(
+            AgentRole.ANALYST, List.of(write), List.of("src/a.java"), List.of("src/a.java"));
+    assertTrue(resolution.granted().isEmpty(), "被裁剪的工具不得出现在授予列表");
+    assertEquals(1, resolution.cropped().size(), "裁剪必须可观测");
+    assertEquals("ANALYST_WRITE_FORBIDDEN", resolution.cropped().getFirst().reasonCode());
+  }
+
+  @Test
   void invalidHttpConfigurationsAreRejected() {
     assertThrows(
         IllegalArgumentException.class,

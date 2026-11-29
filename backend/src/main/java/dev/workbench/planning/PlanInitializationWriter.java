@@ -41,6 +41,8 @@ final class PlanInitializationWriter {
   private final PlanNodeAgentBindingRepository bindings;
   private final PlanRevisionEdgeRepository revisionEdgeStore;
   private final PlanNodeViewMapper views;
+  /** 边契约与来源蓝图只在 v2 候选计划出现；null 表示当前装配没有该存储（兼容独立单元验证）。 */
+  private final PlanEdgeContractStore contracts;
 
   PlanInitializationWriter(
       PlanFactory factory,
@@ -50,7 +52,8 @@ final class PlanInitializationWriter {
       PlanNodeSpecRepository specStore,
       PlanNodeAgentBindingRepository bindings,
       PlanRevisionEdgeRepository revisionEdgeStore,
-      PlanNodeViewMapper views) {
+      PlanNodeViewMapper views,
+      PlanEdgeContractStore contracts) {
     this.factory = factory;
     this.definitions = definitions;
     this.checks = checks;
@@ -59,6 +62,29 @@ final class PlanInitializationWriter {
     this.bindings = bindings;
     this.revisionEdgeStore = revisionEdgeStore;
     this.views = views;
+    this.contracts = contracts;
+  }
+
+  /** 兼容没有边契约存储的旧装配。 */
+  PlanInitializationWriter(
+      PlanFactory factory,
+      AgentDefinitionCatalog definitions,
+      SystemCheckRegistry checks,
+      PlanGraphRepository graphStore,
+      PlanNodeSpecRepository specStore,
+      PlanNodeAgentBindingRepository bindings,
+      PlanRevisionEdgeRepository revisionEdgeStore,
+      PlanNodeViewMapper views) {
+    this(
+        factory,
+        definitions,
+        checks,
+        graphStore,
+        specStore,
+        bindings,
+        revisionEdgeStore,
+        views,
+        null);
   }
 
   /** 节点与依赖必须在同一事务写入；当前只创建服务端支持的固定计划。 */
@@ -190,10 +216,17 @@ final class PlanInitializationWriter {
    */
   void initializeFromCandidate(
       String runId, CandidateRunPlan candidatePlan, TaskDefinition task, String time) {
+    // 纯文本蓝图没有工作区：必须落到 TEXT_ONLY 范围，否则 authorizationDigest 会因缺少工作区而拒绝启动。
+    // v2 计划显式携带范围与尝试上限，优先采用，避免编辑过的蓝图被历史推导静默改写。
     var scope =
-        task.writeEnabled()
-            ? WorkflowTemplate.Scope.WORKSPACE_WRITE_AUTHORIZED
-            : WorkflowTemplate.Scope.WORKSPACE_READ_ONLY;
+        candidatePlan.scopeType() != null
+            ? WorkflowTemplate.Scope.valueOf(candidatePlan.scopeType())
+            : task.workspaceId() == null && !task.writeEnabled()
+                ? WorkflowTemplate.Scope.TEXT_ONLY
+                : task.writeEnabled()
+                    ? WorkflowTemplate.Scope.WORKSPACE_WRITE_AUTHORIZED
+                    : WorkflowTemplate.Scope.WORKSPACE_READ_ONLY;
+    int maxAttempts = candidatePlan.maxAttempts() == null ? 2 : candidatePlan.maxAttempts();
     String authorization = scope.authorizationDigest(task);
     String versionId = UUID.randomUUID().toString();
     var definitionsByKey = new java.util.LinkedHashMap<String, AgentDefinition>();
@@ -207,7 +240,15 @@ final class PlanInitializationWriter {
       definitionsByKey.put(node.key(), definition);
     }
     graphStore.savePlan(
-        versionId, runId, "plan-candidate", 1, false, time, scope.name(), authorization, 2);
+        versionId, runId, "plan-candidate", 1, false, time, scope.name(), authorization, maxAttempts);
+    // 先 flush 保证计划行已经插入，再在同事务内写来源引用；否则 UPDATE 会命中 0 行。
+    graphStore.flush();
+    if (candidatePlan.source() != null && contracts != null)
+      contracts.saveSource(
+          runId,
+          candidatePlan.source().blueprintId(),
+          candidatePlan.source().version(),
+          candidatePlan.source().graphSha256());
     graphStore.flush();
     var ids = new java.util.LinkedHashMap<String, String>();
     int sequence = 0;
@@ -228,6 +269,14 @@ final class PlanInitializationWriter {
       saved.setWorkspaceRead(!node.readFiles().isEmpty());
       saved.setWorkspaceWrite(!node.writeFiles().isEmpty());
       saved.setNodeKind(PlanNodeKind.AGENT);
+      var budget = candidatePlan.nodeBudgets().get(node.key());
+      if (budget != null) {
+        // 蓝图节点预算落到既有列：调度与运行控制直接按 plan_nodes 读取，无需新的运行期通道。
+        saved.setMaxNodeModelCalls(budget.maxModelCalls());
+        saved.setMaxNodeToolCalls(budget.maxToolCalls());
+      }
+      var modelOverride = candidatePlan.modelOverrides().get(node.key());
+      if (modelOverride != null) saved.setModelOverrideJson(views.writeJson(modelOverride));
       graphStore.saveNode(saved);
       saveBinding(saved, runId, node, definition, time);
       String specSha =
@@ -254,6 +303,7 @@ final class PlanInitializationWriter {
       for (String dependency : node.dependsOn())
         graphStore.saveEdge(runId, ids.get(node.key()), ids.get(dependency));
     persistedRevisionEdges(runId, ids, candidatePlan.revisionEdges(), time);
+    persistedEdgeContracts(runId, ids, candidatePlan.edgeContracts());
     graphStore.flush();
     var nodes = views.find(runId);
     if (scope.allowsWrite()) PlanExecutionGuard.requireIndependentReview(nodes);
@@ -263,10 +313,11 @@ final class PlanInitializationWriter {
             nodes,
             scope,
             authorization,
-            2,
+            maxAttempts,
             views.specsByNode(runId),
             views.bindingsByNode(runId),
-            views.revisionEdges(runId)));
+            views.revisionEdges(runId),
+            persistedContracts(candidatePlan.edgeContracts(), ids)));
     graphStore.flush();
   }
 
@@ -321,6 +372,34 @@ final class PlanInitializationWriter {
               null,
               time,
               time));
+    }
+  }
+
+  /** 把候选契约的节点键换成持久化节点标识，供图摘要按稳定顺序绑定。 */
+  private static List<CandidateRunPlan.EdgeContract> persistedContracts(
+      List<CandidateRunPlan.EdgeContract> contracts, Map<String, String> ids) {
+    if (contracts == null || contracts.isEmpty()) return List.of();
+    var result = new java.util.ArrayList<CandidateRunPlan.EdgeContract>();
+    for (var contract : contracts) {
+      String from = ids.get(contract.fromNodeKey());
+      String to = ids.get(contract.toNodeKey());
+      if (from == null || to == null) continue;
+      result.add(
+          new CandidateRunPlan.EdgeContract(from, to, contract.contractJson(), contract.contractSha256()));
+    }
+    return List.copyOf(result);
+  }
+
+  /** 把候选声明的边契约落库；端点必须已经在本次物化中生成。 */
+  private void persistedEdgeContracts(
+      String runId, Map<String, String> ids, List<CandidateRunPlan.EdgeContract> edges) {
+    if (contracts == null || edges == null || edges.isEmpty()) return;
+    for (var edge : edges) {
+      String from = ids.get(edge.fromNodeKey());
+      String to = ids.get(edge.toNodeKey());
+      if (from == null || to == null)
+        throw new IllegalArgumentException("边契约引用了未物化的计划节点：" + edge.fromNodeKey());
+      contracts.save(runId, from, to, edge.contractJson(), edge.contractSha256());
     }
   }
 

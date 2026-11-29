@@ -125,7 +125,8 @@ final class WorkflowNodeClaimer {
                 attemptId,
                 input.dependencyNodeId().toString(),
                 runId,
-                input.result() == null ? 0 : input.result().length());
+                input.result() == null ? 0 : input.result().length(),
+                input.result());
 
           var startedRef =
               EventRef.empty()

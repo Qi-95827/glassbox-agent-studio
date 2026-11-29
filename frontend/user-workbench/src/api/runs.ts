@@ -1,4 +1,5 @@
 import { get as clientGet, post as clientPost, put as clientPut } from './client';
+import type { HandoffEdgeDetail, HandoffEdgeList, HandoffReceiverKind } from '../types/studio';
 import type {
   AcceptedResponse,
   AgentMetricsRow,
@@ -69,6 +70,45 @@ export const runsApi = {
     get(`/runs/${runId}/execution-view`, options),
   nodeDetail: (runId: string, nodeId: string, options?: RequestOptions): Promise<NodeDetail> =>
     get(`/runs/${runId}/execution-view/nodes/${encodeURIComponent(nodeId)}`, options),
+  /**
+   * 交接边的全部出现（最新在前）。
+   *
+   * <p>只按 `(from, to)` 查询；不带轮次选择时服务端返回 `{occurrences, latest}`，用于抽屉顶部切换轮次。
+   */
+  handoffEdges: (
+    runId: string,
+    fromNodeId: string,
+    toNodeId: string,
+    options?: RequestOptions
+  ): Promise<HandoffEdgeList> =>
+    get(
+      `/runs/${runId}/execution-view/handoff-edges/${encodeURIComponent(
+        fromNodeId
+      )}/${encodeURIComponent(toNodeId)}`,
+      options
+    ),
+  /**
+   * 交接边单轮三列透视。
+   *
+   * <p>`receiverKind` 与 `receiverId` 必须成对：服务端只收到一个时返回 400，因此这里用两个必填参数把约束
+   * 提前到类型层，调用方无法只传一半。
+   */
+  handoffEdgeDetail: (
+    runId: string,
+    fromNodeId: string,
+    toNodeId: string,
+    receiverKind: HandoffReceiverKind,
+    receiverId: string,
+    options?: RequestOptions
+  ): Promise<HandoffEdgeDetail> =>
+    get(
+      `/runs/${runId}/execution-view/handoff-edges/${encodeURIComponent(
+        fromNodeId
+      )}/${encodeURIComponent(toNodeId)}?receiverKind=${encodeURIComponent(
+        receiverKind
+      )}&receiverId=${encodeURIComponent(receiverId)}`,
+      options
+    ),
   agentMetrics: (runId: string, options?: RequestOptions): Promise<AgentMetricsRow[]> =>
     get(`/runs/${runId}/agent-metrics`, options),
   skills: (runId: string): Promise<JsonObject[]> => get(`/runs/${runId}/skills`),

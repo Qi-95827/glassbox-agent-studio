@@ -13,6 +13,8 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import RunHeader from './RunHeader';
 import RunFlowGraph from '../workflows/RunFlowGraph';
+import HandoffEdgeDrawer from './HandoffEdgeDrawer';
+import HandoffEdgePanel from './HandoffEdgePanel';
 import ToolApprovalDrawer from './ToolApprovalDrawer';
 import RunReplayPanel from './RunReplayPanel';
 import RunOutputsPanel from './RunOutputsPanel';
@@ -60,6 +62,8 @@ export default function RunDetailPage() {
   const [busyAction, setBusyAction] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [glassboxRequest, setGlassboxRequest] = useState(null);
+  // 交接透视：保存被点开的边端点，抽屉自己负责取 occurrences 与三列。
+  const [handoffEdge, setHandoffEdge] = useState(null);
 
   // 统一节点定位：任何「换节点」入口都必须同时清掉旧的边/回边选中态，
   // 否则上一节点的反思回边会串到新节点上，拼出从未发生过的评审关系。
@@ -158,6 +162,7 @@ export default function RunDetailPage() {
     setTab('flow');
     setGlassboxRequest(null);
     setCompareTargetRunId('');
+    setHandoffEdge(null);
     consumedQueryRequest.current = '';
   }, [runId]);
 
@@ -479,8 +484,22 @@ export default function RunDetailPage() {
                     setSelectedId(revision?.targetNodeId ?? null);
                     setInspectorOpen(true);
                   }}
+                  onOpenHandoff={edge =>
+                    setHandoffEdge({
+                      fromNodeId: edge.fromNodeId,
+                      toNodeId: edge.toNodeId
+                    })
+                  }
                 />
               </ErrorBoundary>
+
+              <HandoffEdgePanel
+                edges={view.edges ?? []}
+                nodes={view.nodes ?? []}
+                onOpen={edge =>
+                  setHandoffEdge({ fromNodeId: edge.fromNodeId, toNodeId: edge.toNodeId })
+                }
+              />
 
               {(focusItems.length > 0 || view.reason) && (
                 <Box
@@ -701,6 +720,29 @@ export default function RunDetailPage() {
         runId={runId}
         onClose={() => setDiagnosticsOpen(false)}
       />
+
+      <ErrorBoundary
+        scope="drawer"
+        resetKeys={[runId, handoffEdge?.fromNodeId, handoffEdge?.toNodeId]}
+      >
+        <HandoffEdgeDrawer
+          open={Boolean(handoffEdge)}
+          runId={runId}
+          fromNodeId={handoffEdge?.fromNodeId ?? null}
+          toNodeId={handoffEdge?.toNodeId ?? null}
+          fromLabel={nodeTitle(
+            (view.nodes ?? []).find(item => item.id === handoffEdge?.fromNodeId),
+            '',
+            locale
+          )}
+          toLabel={nodeTitle(
+            (view.nodes ?? []).find(item => item.id === handoffEdge?.toNodeId),
+            '',
+            locale
+          )}
+          onClose={() => setHandoffEdge(null)}
+        />
+      </ErrorBoundary>
 
       <ErrorBoundary scope="drawer" resetKeys={[runId]}>
         <ToolApprovalDrawer runId={runId} live={live} />

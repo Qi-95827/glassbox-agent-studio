@@ -11,6 +11,7 @@ import {
 import AddRounded from '@mui/icons-material/AddRounded';
 import SpaceDashboardOutlined from '@mui/icons-material/SpaceDashboardOutlined';
 import TimelineOutlined from '@mui/icons-material/TimelineOutlined';
+import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined';
 import FactCheckOutlined from '@mui/icons-material/FactCheckOutlined';
@@ -30,6 +31,12 @@ const navigation = [
     path: '/runs',
     icon: TimelineOutlined,
     match: value => value.startsWith('/runs')
+  },
+  {
+    key: 'nav.studio',
+    path: '/studio',
+    icon: AccountTreeOutlined,
+    match: value => value.startsWith('/studio')
   },
   {
     key: 'nav.agents',

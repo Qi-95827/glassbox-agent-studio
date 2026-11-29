@@ -68,6 +68,10 @@ class WorkflowScheduler {
   private final WorkflowMemoryContext memoryContext;
   private final dev.workbench.store.RunIterationRecordService iterations;
   private final dev.workbench.tool.ToolApprovalService approvals;
+  /** 节点模型覆盖读取入口；空值表示沿用任务级模型。 */
+  private final dev.workbench.planning.PlanNodeModelOverrideStore modelOverrides;
+  /** 交接归因回写入口；首调后按摘录命中推进状态。 */
+  private final dev.workbench.store.HandoffAttributionStore attributions;
   private final org.springframework.context.ApplicationEventPublisher publisher;
 
   /** 每个运行已放行的断点节点；重入调度后仍有效，运行终结时清理。 */
@@ -98,6 +102,8 @@ class WorkflowScheduler {
       WorkflowMemoryContext memoryContext,
       dev.workbench.store.RunIterationRecordService iterations,
       dev.workbench.tool.ToolApprovalService approvals,
+      dev.workbench.planning.PlanNodeModelOverrideStore modelOverrides,
+      dev.workbench.store.HandoffAttributionStore attributions,
       org.springframework.context.ApplicationEventPublisher publisher) {
     this.evidence = evidence;
     this.agents = agents;
@@ -124,6 +130,8 @@ class WorkflowScheduler {
     this.memoryContext = java.util.Objects.requireNonNull(memoryContext, "项目记忆上下文组件不能为空");
     this.iterations = iterations;
     this.approvals = approvals;
+    this.modelOverrides = modelOverrides;
+    this.attributions = attributions;
     this.publisher = publisher;
   }
 
@@ -600,6 +608,16 @@ class WorkflowScheduler {
     String criticFeedback = reflection.criticFeedback(runId, node.id());
     // 动态工作流此前完全忽略 memoryEnabled；这里与静态运行入口对齐，按混合评分召回并落库引用。
     var loadedMemory = memoryContext.loadWithEvidence(task, runId);
+    // 节点模型覆盖：只有显式写入时才改变任务级模型；user 模式必须带连接，其余模式清空连接避免误用。
+    var nodeModelOverride = modelOverrides.find(runId, node.id().toString()).orElse(null);
+    var effectiveModelMode =
+        nodeModelOverride == null
+            ? task.modelMode()
+            : dev.workbench.domain.ModelMode.fromCode(nodeModelOverride.mode());
+    String effectiveConnectionId =
+        nodeModelOverride == null
+            ? task.modelConnectionId()
+            : "user".equals(nodeModelOverride.mode()) ? nodeModelOverride.connectionId() : null;
     String memorySection = loadedMemory.promptSection();
     // 同任务迭代：本轮调改要求与上一轮交付摘要必须进入节点提示词，否则第二轮仍会重复首轮行为。
     String iterationSection = iterationSection(runId);
@@ -629,7 +647,7 @@ class WorkflowScheduler {
                 files,
                 !writeFiles.isEmpty(),
                 task.scenario(),
-                task.modelMode(),
+                effectiveModelMode,
                 CheckpointStage.BEFORE_TOOL,
                 null,
                 new ControlledAgentRuntime(
@@ -646,11 +664,12 @@ class WorkflowScheduler {
                     task.locale(),
                     approvals,
                     publisher,
-                    node.id().toString()),
+                    node.id().toString(),
+                    attributions),
                 node.definitionRef(),
                 node.definitionSha256(),
                 writeFiles)
-            .withModelConnection(task.modelConnectionId())
+            .withModelConnection(effectiveConnectionId)
             .withLocale(task.locale())
             // 同一次尝试的 Prompt 与装配快照必须使用同一批记忆证据，避免两次查库之间被删除导致矛盾。
             .withResolvedMemories(loadedMemory.matches());

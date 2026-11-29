@@ -22,12 +22,23 @@ final class PlanExecutionGuard {
   private final PlanNodeViewMapper views;
   private final AgentDefinitionCatalog definitions;
   private final SystemCheckRegistry checks;
+  /** 边契约只在 v2 蓝图计划出现；null 表示当前装配没有该存储（兼容独立单元验证）。 */
+  private final PlanEdgeContractStore contracts;
 
   PlanExecutionGuard(
       PlanNodeViewMapper views, AgentDefinitionCatalog definitions, SystemCheckRegistry checks) {
+    this(views, definitions, checks, null);
+  }
+
+  PlanExecutionGuard(
+      PlanNodeViewMapper views,
+      AgentDefinitionCatalog definitions,
+      SystemCheckRegistry checks,
+      PlanEdgeContractStore contracts) {
     this.views = views;
     this.definitions = definitions;
     this.checks = checks;
+    this.contracts = contracts;
   }
 
   /** 复核指定计划版本的节点、规格与绑定；任何不一致都阻止执行。 */
@@ -42,6 +53,16 @@ final class PlanExecutionGuard {
     if (!specs.isEmpty() && specs.size() != agentNodes)
       throw new IllegalStateException("计划节点规格不完整，不能执行。");
     validateRevisionEdges(nodes, edges);
+    // 边契约必须与创建时同一批：契约被删改会让 v9 摘要变化，从而在执行前拒绝。
+    var contractInputs =
+        contracts == null
+            ? java.util.List.<dev.workbench.framework.workflow.plan.CandidateRunPlan.EdgeContract>of()
+            : contracts.list(runId).stream()
+                .map(
+                    row ->
+                        new dev.workbench.framework.workflow.plan.CandidateRunPlan.EdgeContract(
+                            row.fromNodeId(), row.toNodeId(), row.contractJson(), row.contractSha256()))
+                .toList();
     if (nodes.isEmpty()
         || nodes.stream().anyMatch(node -> !plan.id().equals(node.planVersionId()))
         || !PlanGraphFingerprint.fingerprint(
@@ -51,7 +72,8 @@ final class PlanExecutionGuard {
                 plan.maxAttempts(),
                 specs,
                 nodeBindings,
-                edges)
+                edges,
+                contractInputs)
             .equals(plan.graphSha256())) throw new IllegalStateException("保存的工作流图与计划版本摘要不一致。");
     for (var node : nodes) {
       if (node.systemCheck()) {
