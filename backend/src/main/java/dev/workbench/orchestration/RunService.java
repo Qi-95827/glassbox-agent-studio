@@ -63,7 +63,8 @@ public class RunService
         launch.plan(),
         launch.workspaceScope(),
         null);
-    dispatchConfirmed(launch.runId().toString());
+    // 只登记「提交后派发」：事务回滚（含并发幂等冲突）时不得派发任何执行。
+    dispatcher.dispatchAfterCommit(launch.runId().toString());
   }
 
   /** 测试注入点：在派发前同步观察数据库提交结果。 */

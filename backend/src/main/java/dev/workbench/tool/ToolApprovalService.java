@@ -189,6 +189,9 @@ public class ToolApprovalService {
           case APPROVE_WITH_EDITED_ARGS -> ToolApprovalStatus.APPROVED_WITH_EDITED_ARGS;
           case REJECT -> ToolApprovalStatus.REJECTED;
         };
+    boolean approved =
+        action == ToolApprovalAction.APPROVE
+            || action == ToolApprovalAction.APPROVE_WITH_EDITED_ARGS;
     int updated =
         approvals.decideIfPendingWithDigest(
             row.getId(),
@@ -199,11 +202,13 @@ public class ToolApprovalService {
             action == ToolApprovalAction.APPROVE_WITH_EDITED_ARGS ? editedArgsJson : null,
             reason,
             Instant.now().toString(),
-            // 摘要与实际生效参数在同一次条件更新中写入：普通批准取原参，改参批准取编辑后的参数。
-            finalArgsSha256(
-                action == ToolApprovalAction.APPROVE_WITH_EDITED_ARGS
-                    ? editedArgsJson
-                    : row.getOriginalArgsJson()));
+            // 只有批准动作才记录生效参数摘要；拒绝/过期必须保持 NULL，避免把「未生效参数」伪装成已批准。
+            approved
+                ? finalArgsSha256(
+                    action == ToolApprovalAction.APPROVE_WITH_EDITED_ARGS
+                        ? editedArgsJson
+                        : row.getOriginalArgsJson())
+                : null);
     if (updated != 1) throw new IllegalStateException("审批单已经处理或已过期，不能重复决策。");
     return find(runId, row.getId());
   }
@@ -272,8 +277,27 @@ public class ToolApprovalService {
                     && row.getStatus() != ToolApprovalStatus.EXPIRED
                     && row.getStatus() != ToolApprovalStatus.PENDING)
         .filter(row -> specMatches(specSha256, row.getToolSpecSha256()))
+        .filter(this::finalArgsMatches)
         .findFirst()
         .orElse(null);
+  }
+
+  /**
+   * 复用前按「实际生效参数」重算摘要并与库内比对：普通批准取原参、改参批准取编辑参。
+   *
+   * <p>历史批准单没有生效摘要（NULL）时一律不复用；摘要不符说明审批记录被改写或参数已变化，必须重新审批。
+   */
+  private boolean finalArgsMatches(ToolApprovalRequestEntity row) {
+    String effective =
+        row.getEditedArgsJson() == null || row.getEditedArgsJson().isBlank()
+            ? row.getOriginalArgsJson()
+            : row.getEditedArgsJson();
+    String expected = finalArgsSha256(effective);
+    if (expected == null) return false;
+    if (row.getFinalArgsSha256() == null || row.getFinalArgsSha256().isBlank())
+      // 仅 v1 历史（无规格摘要）允许继续复用；V2/带规格工具必须重算比对，空摘要一律重建。
+      return row.getToolSpecSha256() == null || row.getToolSpecSha256().isBlank();
+    return expected.equals(row.getFinalArgsSha256());
   }
 
   /**

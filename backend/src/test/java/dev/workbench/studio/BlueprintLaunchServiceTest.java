@@ -94,6 +94,8 @@ class BlueprintLaunchServiceTest {
                 dev.workbench.store.RunRecordReadPort.class,
                 org.mockito.Mockito.RETURNS_DEEP_STUBS),
             connections,
+            new org.springframework.transaction.support.TransactionTemplate(
+                mock(org.springframework.transaction.PlatformTransactionManager.class)),
             json);
   }
 

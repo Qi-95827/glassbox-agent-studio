@@ -52,6 +52,8 @@ public class BlueprintLaunchService {
   private final dev.workbench.store.RunRecordReadPort records;
   /** BYOK 连接复核：user 覆盖必须在启动前确认已启用且归属当前用户。 */
   private final dev.workbench.modelconnection.ModelConnectionService connections;
+  /** 启动事务边界：物化、幂等记录与派发注册必须在同一事务内。 */
+  private final org.springframework.transaction.support.TransactionTemplate transactions;
   private final ObjectMapper json;
 
   public BlueprintLaunchService(
@@ -64,6 +66,7 @@ public class BlueprintLaunchService {
       BlueprintRunLauncher launcher,
       dev.workbench.store.RunRecordReadPort records,
       dev.workbench.modelconnection.ModelConnectionService connections,
+      org.springframework.transaction.support.TransactionTemplate transactions,
       ObjectMapper json) {
     this.blueprints = blueprints;
     this.store = store;
@@ -74,6 +77,7 @@ public class BlueprintLaunchService {
     this.launcher = launcher;
     this.records = records;
     this.connections = connections;
+    this.transactions = transactions;
     this.json = json;
   }
 
@@ -81,12 +85,36 @@ public class BlueprintLaunchService {
    * 启动一次蓝图运行。
    *
    * <p>同一 {@code (owner, clientRequestId)}：同参返回原运行（{@code replayed=true}）；异参返回 409。
+   *
+   * <p>事务边界：物化、幂等记录与「提交后派发」的注册都在同一个事务里（{@link #transactions}）。
+   * 并发同键由唯一约束兜底：冲突方回滚后独立查回胜者，同参复用、异参 409；不会二次派发。
    */
-  @Transactional
   public LaunchView launch(String blueprintId, int version, LaunchRequest request) {
     if (request == null) throw new IllegalArgumentException("启动请求不能为空。");
-    boolean idempotent = request.clientRequestId() != null && !request.clientRequestId().isBlank();
     String requestSha = requestDigest(blueprintId, version, request);
+    String clientRequestId =
+        request.clientRequestId() == null || request.clientRequestId().isBlank()
+            ? null
+            : request.clientRequestId().strip();
+    try {
+      return transactions.execute(
+          status -> launchInTransaction(blueprintId, version, request, requestSha));
+    } catch (org.springframework.dao.DataIntegrityViolationException conflict) {
+      if (clientRequestId == null) throw conflict;
+      var winner =
+          store
+              .findLaunch(scope(), clientRequestId)
+              .orElseThrow(() -> conflict);
+      if (!winner.requestSha256().equals(requestSha))
+        throw new ResponseStatusException(
+            HttpStatus.CONFLICT, "同一幂等键已用于不同参数的启动请求。");
+      return new LaunchView(winner.runId(), taskId(winner.runId()), null, true);
+    }
+  }
+
+  private LaunchView launchInTransaction(
+      String blueprintId, int version, LaunchRequest request, String requestSha) {
+    boolean idempotent = request.clientRequestId() != null && !request.clientRequestId().isBlank();
     if (idempotent) {
       var existing = store.findLaunch(scope(), request.clientRequestId().strip());
       if (existing.isPresent()) {

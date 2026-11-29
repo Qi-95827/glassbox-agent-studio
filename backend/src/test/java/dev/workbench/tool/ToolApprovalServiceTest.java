@@ -116,7 +116,9 @@ class ToolApprovalServiceTest {
         ToolApprovalAction.APPROVE.name(),
         null,
         "已批准",
-        Instant.now().toString());
+        Instant.now().toString(),
+        dev.workbench.framework.tool.CanonicalJson.digest(
+            new ObjectMapper(), "{\"path\":\"a.txt\"}"));
     when(approvals.findByRunIdOrderByRequestedAtDesc(runId)).thenReturn(List.of(row));
     when(approvals.save(any()))
         .thenAnswer(invocation -> invocation.getArgument(0, ToolApprovalRequestEntity.class));

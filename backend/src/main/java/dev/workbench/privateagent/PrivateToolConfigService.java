@@ -69,11 +69,20 @@ public class PrivateToolConfigService {
             request.name().strip(),
             WorkbenchTime.now());
     applyDraft(row, request);
+    // 草稿摘要非空约束：先按「尚无凭据版本」的规格算出摘要再落行，凭据落库后再重算一次。
+    PrivateToolSpec draftSpec = specOf(row);
+    row.setSpecProtocol(draftSpec.specProtocol());
+    row.setRiskLevel(draftSpec.riskLevel());
+    row.setConfigJson(draftSpec.configJson());
+    row.setDraftSha256(draftSpec.specSha256());
     Integer secretVersion = null;
     if ("HTTP".equals(row.getExecutorKind()) && hasText(request.secretJson())) {
-      // 先落草稿行，凭据表的外键要求工具行已存在。
+      // 凭据表的外键要求工具行已存在；此行已带合法草稿摘要，不再触发非空约束。
       tools.saveAndFlush(row);
-      secretVersion = secrets.rotateInTransaction(row.getId(), request.secretJson(), request.secretMaskedSummary()).secretVersion();
+      secretVersion =
+          secrets
+              .rotateInTransaction(row.getId(), request.secretJson(), request.secretMaskedSummary())
+              .secretVersion();
       row.setSecretVersion(secretVersion);
     }
     PrivateToolSpec spec = specOf(row);
@@ -122,8 +131,12 @@ public class PrivateToolConfigService {
     }
   }
 
-  /** 单独轮换凭据：只在草稿窗口内允许，发布版本永远引用发布时的版本号。 */
-  @Transactional
+  /**
+   * 单独轮换凭据：写锁在事务**外层**获取并持有到事务提交/回滚之后。
+   *
+   * <p>同一事务内完成「撤销旧版本 + 写入新版本 + 发布引用新凭据与新 specSha256 的新工具版本」，
+   * 并发发送不会看到「已撤销但未发布」的中间态。
+   */
   public ToolView rotateSecret(String id, String secretJson, String maskedSummary) {
     var row = ownTool(id);
     requireEditable(row.getStatus());
@@ -132,13 +145,39 @@ public class PrivateToolConfigService {
     var lock = secrets.lockFor(id).writeLock();
     lock.lock();
     try {
-      var rotation = secrets.rotateInTransaction(id, secretJson, maskedSummary);
-      row.setSecretVersion(rotation.secretVersion());
-      row.setUpdatedAt(WorkbenchTime.now());
-      return toolView(tools.saveAndFlush(row));
+      return transactions.execute(
+          status -> {
+            var rotation = secrets.rotateInTransaction(id, secretJson, maskedSummary);
+            row.setSecretVersion(rotation.secretVersion());
+            row.setUpdatedAt(WorkbenchTime.now());
+            PrivateToolSpec spec = specOf(row);
+            publishVersion(row, spec, WorkbenchTime.now());
+            row.setStatus("PUBLISHED");
+            return toolView(tools.saveAndFlush(row));
+          });
     } finally {
       lock.unlock();
     }
+  }
+
+  /** 在当前事务内写入一条新版本并推进当前版本号；调用方负责保存工具行。 */
+  private void publishVersion(PrivateToolEntity row, PrivateToolSpec spec, String now) {
+    int version = row.getCurrentVersion() + 1;
+    toolVersions.saveAndFlush(
+        new PrivateToolVersionEntity(
+            row.getId(),
+            version,
+            row.getName(),
+            row.getDescription(),
+            spec.executorKind(),
+            row.getFileExtensionsJson(),
+            spec.specProtocol(),
+            spec.riskLevel(),
+            spec.configJson(),
+            spec.secretVersion(),
+            spec.specSha256(),
+            now));
+    row.setCurrentVersion(version);
   }
 
   @Transactional

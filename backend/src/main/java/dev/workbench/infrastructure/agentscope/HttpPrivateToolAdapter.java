@@ -144,8 +144,17 @@ public class HttpPrivateToolAdapter {
     check.run();
     java.util.concurrent.locks.ReadWriteLock lock = secrets.lockFor(grant.sourceId());
     var readLock = lock.readLock();
-    readLock.lock();
+    // 读锁按单调总截止时间获取：等待轮换写锁的时间同样计入超时，不能无限阻塞。
+    boolean locked = false;
+    long waitNanos = Math.max(0L, deadline - System.nanoTime());
     try {
+      try {
+        locked = readLock.tryLock(waitNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("受控 HTTP 调用在等待凭据锁时被中断，本次未发送。");
+      }
+      if (!locked) throw new IllegalStateException("受控 HTTP 调用在总时限内未取得凭据锁，本次未发送。");
       // 读锁从「校验凭据版本」一直持有到发送结束：轮换提交后的发送一定看到撤销。
       secrets.requireLive(grant.sourceId(), spec.secretVersion());
       Map<String, String> credentialHeaders = secrets.headers(grant.sourceId(), spec.secretVersion());
@@ -168,7 +177,7 @@ public class HttpPrivateToolAdapter {
     } catch (java.io.IOException failure) {
       throw new IllegalStateException("受控 HTTP 调用失败，未重试。", failure);
     } finally {
-      readLock.unlock();
+      if (locked) readLock.unlock();
     }
   }
 
