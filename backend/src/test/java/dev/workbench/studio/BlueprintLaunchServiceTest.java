@@ -268,7 +268,7 @@ class BlueprintLaunchServiceTest {
         assertThrows(
             ResponseStatusException.class,
             () -> service.launch("bp-1", 1, request("req-user", "目标")));
-    assertEquals(422, error.getStatusCode().value());
+    assertEquals(404, error.getStatusCode().value(), "外属 BYOK 连接按跨用户资源隔离统一 404");
     verify(launcher, never()).launch(any());
   }
 

@@ -368,9 +368,8 @@ public class BlueprintLaunchService {
   }
 
   /**
-   * user 模式覆盖必须在启动前复核 BYOK 连接：未启用或不属于当前用户时返回 422，禁止把请求落到别人的密钥。
-   *
-   * <p>这里只做归属与启用状态复核；具体模型兼容性与计价绑定仍由运行期连接解析负责。
+   * user 模式覆盖必须在启动前复核 BYOK 连接：缺失连接是参数问题（422），
+   * 而「未启用或不属于当前用户」与其他跨用户资源隔离保持一致，统一 **404**，不泄露存在性。
    */
   private void requireOwnedModelConnections(Draft snapshot) {
     for (var node : snapshot.nodes()) {
@@ -384,8 +383,8 @@ public class BlueprintLaunchService {
         connections.requireEnabledOwned(override.connectionId());
       } catch (RuntimeException rejected) {
         throw new ResponseStatusException(
-            HttpStatus.UNPROCESSABLE_ENTITY,
-            "节点「" + node.label() + "」的模型连接不可用或不属于当前用户。");
+            HttpStatus.NOT_FOUND,
+            "节点「" + node.label() + "」的模型连接不存在或无权访问。");
       }
     }
   }
