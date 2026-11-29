@@ -34,6 +34,7 @@ class ArchitectureGuardTest {
               "dev.workbench.orchestration..",
               "dev.workbench.planning..",
               "dev.workbench.task..",
+              "dev.workbench.studio..",
               "org.springframework.web..",
               "jakarta.persistence..");
 
@@ -61,6 +62,7 @@ class ArchitectureGuardTest {
               "dev.workbench.audit..",
               "dev.workbench.external..",
               "dev.workbench.report..",
+              "dev.workbench.studio..",
               "org.springframework.web..",
               "io.agentscope..");
 
@@ -128,5 +130,25 @@ class ArchitectureGuardTest {
           .callMethod(java.net.http.HttpClient.class, "newHttpClient")
           .orShould()
           .callMethod(java.net.http.HttpClient.class, "newBuilder")
+          .orShould()
+          .callConstructor(okhttp3.OkHttpClient.class)
+          .orShould()
+          .callConstructor(okhttp3.OkHttpClient.Builder.class)
           .because("出站 HTTP 客户端必须由统一出站封装创建，禁止业务或适配器代码自建客户端绕过防护");
+
+  /**
+   * studio 是顶层业务包，入度必须为 0。
+   *
+   * <p>蓝图工作室依赖 planning、privateagent 与 persistence；任何反向依赖都会把「工作室」变成内核的一部分，
+   * 让执行引擎无法在缺少 studio 的场景下独立运行。这条规则用可失败测试硬保证 {@code in-degree(studio) == 0}。
+   */
+  @ArchTest
+  static final ArchRule noPackageMayDependOnStudio =
+      noClasses()
+          .that()
+          .resideOutsideOfPackages("dev.workbench.studio..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAPackage("dev.workbench.studio..")
+          .because("studio 入度必须为 0：工作流工作室只能依赖内核，内核不得反向依赖工作室");
 }

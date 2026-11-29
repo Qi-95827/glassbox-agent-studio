@@ -24,7 +24,9 @@ import dev.workbench.planning.EntryRouteService;
 
 /** 兼容门面：保留既有运行 API，实际职责委派给创建、派发、命令与执行服务。 */
 @Service
-public class RunService implements dev.workbench.planning.CandidateRunDispatcher {
+public class RunService
+    implements dev.workbench.planning.CandidateRunDispatcher,
+        dev.workbench.planning.BlueprintRunLauncher {
   private final RunStateStore runs;
   private final WorkflowScheduler workflows;
   private final ExecutorService executor;
@@ -36,6 +38,33 @@ public class RunService implements dev.workbench.planning.CandidateRunDispatcher
 
   /** 诊断计数：只统计真正提交给执行队列的派发次数。 */
   volatile int dispatchInvocationCount;
+
+  /** 蓝图启动的物化端口；只在使用蓝图启动时解析，避免给既有构造器增加必填依赖。 */
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  private org.springframework.beans.factory.ObjectProvider<dev.workbench.planning.CandidateRunPersister>
+      blueprintPersisters;
+
+  /**
+   * 蓝图启动：单事务物化 + 提交后仅派发一次。
+   *
+   * <p>物化由 {@link dev.workbench.planning.CandidateRunPersister} 在自身事务内完成；它返回即代表已提交，
+   * 因此失败时不会派发，成功时只派发一次。
+   */
+  @Override
+  public void launch(dev.workbench.planning.BlueprintRunLauncher.Launch launch) {
+    var persister = blueprintPersisters == null ? null : blueprintPersisters.getIfAvailable();
+    if (persister == null)
+      throw new IllegalStateException("蓝图启动缺少运行物化端口，本次启动未创建任何运行。");
+    persister.persistFromCandidate(
+        launch.task(),
+        launch.runId(),
+        launch.limits(),
+        launch.message(),
+        launch.plan(),
+        launch.workspaceScope(),
+        null);
+    dispatchConfirmed(launch.runId().toString());
+  }
 
   /** 测试注入点：在派发前同步观察数据库提交结果。 */
   volatile Runnable beforeDispatch = () -> {};
