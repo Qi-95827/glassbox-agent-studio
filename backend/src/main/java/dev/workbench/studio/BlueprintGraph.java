@@ -137,7 +137,9 @@ final class BlueprintGraph {
           target.agentKind() == null ? "" : target.agentKind().strip().toLowerCase(Locale.ROOT);
       if (!targetKind.equals("coder") && !targetKind.equals("analyst"))
         errors.add("REVISION_EDGE_TARGET_NOT_WRITABLE:" + edge.target());
-      if (!edges.contains(edge.reviewer() + "->" + edge.target()))
+      // 反思回边 reviewer→target 是「审查不通过打回上游」；其合法前提是普通依赖 target→reviewer
+      // （上游产出交给审查者）。这里必须查 target→reviewer，而不是回边自身方向。
+      if (!edges.contains(edge.target() + "->" + edge.reviewer()))
         errors.add("REVISION_EDGE_NOT_DIRECT:" + edge.reviewer() + "->" + edge.target());
       if (edge.maxRevisions() < 1 || edge.maxRevisions() > MAX_REVISIONS)
         errors.add("REVISION_EDGE_COUNT_OUT_OF_RANGE:" + edge.reviewer());

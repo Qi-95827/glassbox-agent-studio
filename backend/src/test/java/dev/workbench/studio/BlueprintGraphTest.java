@@ -115,23 +115,34 @@ class BlueprintGraphTest {
             node("code", "WORKER", "coder", List.of(), List.of()),
             node("review", "REVIEWER", "reviewer", List.of(), List.of()),
             node("other", "WORKER", "analyst", List.of(), List.of()));
-    var indirect =
-        draft(
-            nodes,
-            List.of(
-                new Edge("code", "review", null, false),
-                new Edge("review", "other", null, false)),
-            List.of(new RevisionEdge("review", "other", 2)));
-    // review -> other 是直接边且 other 可写，因此合法；对没有直接边的目标声明才应报「非直接」。
-    assertTrue(BlueprintGraph.validate(indirect).isEmpty());
 
+    // 评审探针：主依赖 analyze→review，回边 review→analyze 必须合法（审查打回直接上游）。
+    var valid =
+        draft(
+            List.of(
+                node("analyze", "WORKER", "analyst", List.of(), List.of()),
+                node("review", "REVIEWER", "reviewer", List.of(), List.of())),
+            List.of(new Edge("analyze", "review", null, false)),
+            List.of(new RevisionEdge("review", "analyze", 2)));
+    assertTrue(BlueprintGraph.validate(valid).isEmpty(), BlueprintGraph.validate(valid).toString());
+
+    // 缺少「上游→审查者」的直接依赖时，回边必须被拒绝。
     var notDirect =
         draft(
             nodes,
             List.of(new Edge("code", "review", null, false)),
-            List.of(new RevisionEdge("review", "code", 2)));
+            List.of(new RevisionEdge("review", "other", 2)));
     assertTrue(
-        BlueprintGraph.validate(notDirect).contains("REVISION_EDGE_NOT_DIRECT:review->code"));
+        BlueprintGraph.validate(notDirect).contains("REVISION_EDGE_NOT_DIRECT:review->other"));
+
+    // 只有回边自身方向（review→other）而没有 other→review 时同样拒绝。
+    var reversedOnly =
+        draft(
+            nodes,
+            List.of(new Edge("review", "other", null, false)),
+            List.of(new RevisionEdge("review", "other", 2)));
+    assertTrue(
+        BlueprintGraph.validate(reversedOnly).contains("REVISION_EDGE_NOT_DIRECT:review->other"));
 
     var wrongReviewer =
         draft(
