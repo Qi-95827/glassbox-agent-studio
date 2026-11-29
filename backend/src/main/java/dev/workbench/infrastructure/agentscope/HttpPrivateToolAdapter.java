@@ -148,6 +148,8 @@ public class HttpPrivateToolAdapter {
     try {
       // 读锁从「校验凭据版本」一直持有到发送结束：轮换提交后的发送一定看到撤销。
       secrets.requireLive(grant.sourceId(), spec.secretVersion());
+      Map<String, String> credentialHeaders = secrets.headers(grant.sourceId(), spec.secretVersion());
+      requireHttpsForCredentials(spec, credentialHeaders);
       long remaining = deadline - System.nanoTime();
       if (remaining <= 0) throw new IllegalStateException("受控 HTTP 调用已超过总时限。");
       var outcome =
@@ -157,10 +159,10 @@ public class HttpPrivateToolAdapter {
               spec.http().method(),
               body,
               Duration.ofNanos(remaining),
-              () -> secrets.headers(grant.sourceId(), spec.secretVersion()));
+              () -> credentialHeaders);
       if (outcome.bodyOverLimit())
         throw new IllegalStateException("响应超过工具声明的上限，已中止并丢弃正文。");
-      return render(outcome.status(), outcome.body());
+      return render(outcome.status(), redactCredentials(outcome.body(), credentialHeaders));
     } catch (PinnedOutboundHttpClient.SendFailure failure) {
       throw new IllegalStateException(message(failure.code()), failure);
     } catch (java.io.IOException failure) {
@@ -168,6 +170,49 @@ public class HttpPrivateToolAdapter {
     } finally {
       readLock.unlock();
     }
+  }
+
+  /**
+   * 携密请求必须是 HTTPS：第二处强制（第一处在 {@code PrivateToolSpec.parse}）。
+   *
+   * <p>历史 v1 规格可能早于该校验落库；这里在发送前再次拦截，保证明文目标收到 0 个请求。
+   */
+  static void requireHttpsForCredentials(PrivateToolSpec spec, Map<String, String> credentialHeaders) {
+    if (credentialHeaders == null || credentialHeaders.isEmpty()) return;
+    String origin = spec.http() == null ? "" : spec.http().origin();
+    if (!origin.startsWith("https://"))
+      throw new IllegalStateException("携密 HTTP 调用必须使用 https 目标，本次未发送。");
+  }
+
+  /** 响应体在进入模型上下文/轨迹前擦除本次注入的凭据值及其 Base64、URL 编码变体。 */
+  static String redactCredentials(String body, Map<String, String> credentialHeaders) {
+    if (body == null || body.isEmpty() || credentialHeaders == null || credentialHeaders.isEmpty())
+      return body;
+    String redacted = body;
+    java.util.Base64.Encoder base64 = java.util.Base64.getEncoder();
+    for (String value : credentialHeaders.values()) {
+      if (value == null || value.isBlank()) continue;
+      // 同时覆盖完整头值（如 "Bearer sk-xxx"）与其中每个较长的秘密片段（如单独的 sk-xxx）。
+      var candidates = new java.util.LinkedHashSet<String>();
+      candidates.add(value);
+      for (String part : value.split("\\s+"))
+        if (part.length() >= 8) candidates.add(part);
+      for (String candidate : candidates) {
+        redacted = redacted.replace(candidate, "***");
+        redacted =
+            redacted.replace(
+                base64.encodeToString(
+                    candidate.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                "***");
+        redacted =
+            redacted.replace(
+                java.net.URLEncoder.encode(candidate, java.nio.charset.StandardCharsets.UTF_8),
+                "***");
+      }
+      int space = value.indexOf(' ');
+      if (space > 0) redacted = redacted.replace(value.substring(space + 1), "***");
+    }
+    return redacted;
   }
 
   private static String message(String code) {

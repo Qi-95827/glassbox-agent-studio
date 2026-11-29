@@ -59,10 +59,13 @@ public class McpToolProvider {
             .owner(dev.workbench.ownership.OwnershipService.TASK, taskId)
             .orElse("LOCAL");
     var byName = new LinkedHashMap<String, PrivateAgentDefinitionSource.McpToolRefSpec>();
+    var byId = new LinkedHashMap<String, PrivateAgentDefinitionSource.McpToolRefSpec>();
     if (pinnedRefs != null)
       for (var ref : pinnedRefs) {
         if (ref == null) continue;
         byName.put(key(ref.serverSlug(), ref.toolName()), ref);
+        if (ref.serverId() != null && !ref.serverId().isBlank())
+          byId.put(key(ref.serverId(), ref.toolName()), ref);
       }
     var result = new ArrayList<Binding>();
     for (var server : servers.findByOwnerScopeKeyAndEnabledTrueOrderByUpdatedAtDesc(owner)) {
@@ -72,7 +75,9 @@ public class McpToolProvider {
           result.add(binding);
           continue;
         }
-        var pinned = byName.get(key(server.getSlug(), tool.getName()));
+        // 固定引用优先按不可变的服务器标识精确绑定；slug 只是可读名称，改名后不能用它继续命中。
+        var pinned = byId.get(key(server.getId(), tool.getName()));
+        if (pinned == null) pinned = byName.get(key(server.getSlug(), tool.getName()));
         if (pinned == null) continue;
         result.add(new Binding(server, tool, pinned));
       }
@@ -100,6 +105,7 @@ public class McpToolProvider {
     }
 
     public String riskLevel() {
+      if (schemaDrifted()) return "HIGH";
       String current = tool.getRiskLevel() == null ? "HIGH" : tool.getRiskLevel();
       // 风险只升不降：固定的历史风险快照也是下限，重探测降级不能把审批要求抹掉。
       if (pinned != null && pinned.riskLevel() != null) {

@@ -57,6 +57,41 @@ class ToolApprovalServiceTest {
   }
 
   @Test
+  void blankStoredSpecWithRequestedSpecForcesNewApproval() {
+    String runId = UUID.randomUUID().toString();
+    String nodeId = UUID.randomUUID().toString();
+    var row = pending(runId, nodeId, "mcp::files::write", "{\"path\":\"a.txt\"}");
+    row.decide(
+        ToolApprovalStatus.APPROVED,
+        ToolApprovalAction.APPROVE.name(),
+        null,
+        "已批准",
+        Instant.now().toString());
+    when(approvals.findByRunIdOrderByRequestedAtDesc(runId)).thenReturn(List.of(row));
+    when(approvals.save(any()))
+        .thenAnswer(invocation -> invocation.getArgument(0, ToolApprovalRequestEntity.class));
+
+    var failure =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                service.await(
+                    runId,
+                    UUID.fromString(nodeId),
+                    UUID.randomUUID().toString(),
+                    "mcp::files::write",
+                    1,
+                    "{\"path\":\"a.txt\"}",
+                    new ToolRiskAssessment(ToolRiskLevel.HIGH, "外部工具写入"),
+                    () -> {},
+                    "c".repeat(64)));
+    assertTrue(
+        failure.getMessage() != null && failure.getMessage().contains("timed out"),
+        "库内摘要为空而请求带摘要时不得复用旧批准");
+    verify(approvals, times(1)).save(any());
+  }
+
+  @Test
   void specDriftForcesNewApprovalInsteadOfReusingApprovedOne() {
     String runId = UUID.randomUUID().toString();
     String nodeId = UUID.randomUUID().toString();

@@ -61,12 +61,25 @@ public class HandoffAttributionStore {
         now);
   }
 
-  /** 摘录上限固定 200 字符，避免把整段交接正文复制进归因表。 */
+  /**
+   * 摘录上限固定 200 字符；**先对完整文本脱敏再截取**，避免密钥/令牌落在归因表或透视接口里。
+   *
+   * <p>JSON 走 {@code JsonLeafMasker} 的叶子脱敏与截断（失败自动回退文本脱敏），非 JSON 走
+   * {@code SensitiveDataMasker} 的凭据规则；两者都只会返回掩码后的文本。
+   */
   static String excerpt(String upstreamText) {
     if (upstreamText == null || upstreamText.isBlank()) return null;
-    String stripped = upstreamText.strip();
+    var masked =
+        dev.workbench.framework.trace.JsonLeafMasker.maskAndTruncate(
+            MASK_JSON, upstreamText, 200);
+    String text = masked.text();
+    if (text == null || text.isBlank()) return null;
+    String stripped = text.strip();
     return stripped.length() <= 200 ? stripped : stripped.substring(0, 200);
   }
+
+  private static final com.fasterxml.jackson.databind.ObjectMapper MASK_JSON =
+      new com.fasterxml.jackson.databind.ObjectMapper();
 
   /**
    * 首调判定结果：状态与本次实际注入的字符数（估算 token 由字符数换算）。

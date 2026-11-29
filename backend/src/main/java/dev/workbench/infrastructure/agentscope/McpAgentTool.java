@@ -55,6 +55,11 @@ final class McpAgentTool extends ToolBase {
         "HIGH".equals(binding.riskLevel()) ? ToolEffect.WRITE : ToolEffect.READ_ONLY;
     var gateway = new ToolGateway(context.json(), context.runtime(), context.failure());
     // 必须使用带 toolName 的重载：否则网关拿到的是枚举名 "MCP"，风险策略的 mcp:: 前缀判定失效。
+    // 同时把**实时**规格摘要与最低风险传入：schema 漂移会强制升为 HIGH 并触发重新审批。
+    var minimumRisk =
+        binding.schemaDrifted()
+            ? dev.workbench.framework.tool.ToolRiskLevel.HIGH
+            : dev.workbench.framework.tool.ToolRiskLevel.valueOf(binding.riskLevel());
     return gateway.execute(
         ToolKind.MCP,
         binding.exposedName(),
@@ -64,11 +69,15 @@ final class McpAgentTool extends ToolBase {
         effect,
         "调用 MCP 工具 " + binding.exposedName(),
         value -> value == null ? "" : value.substring(0, Math.min(500, value.length())),
+        null,
         () -> requireSchema(argsJson),
         null,
         edited -> requireSchema(edited),
         edited -> clients.call(binding.server(), binding.tool().getName(), edited),
-        () -> clients.call(binding.server(), binding.tool().getName(), argsJson));
+        java.util.List.of(),
+        () -> clients.call(binding.server(), binding.tool().getName(), argsJson),
+        minimumRisk,
+        binding.specSha256());
   }
 
   /** 调用指纹必须包含工具名：不同 MCP 工具用同样的 `{}` 参数不能被判成重复调用而误拦截。 */

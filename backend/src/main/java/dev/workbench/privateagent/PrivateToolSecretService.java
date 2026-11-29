@@ -190,9 +190,13 @@ public class PrivateToolSecretService implements dev.workbench.framework.tool.Pr
   }
 
   /** 掩码摘要：优先使用用户提供的说明，否则按头部名生成「名称 + ****」形式。 */
-  private String mask(String maskedSummary, String secretJson) {
-    if (maskedSummary != null && !maskedSummary.isBlank())
-      return maskedSummary.length() <= 500 ? maskedSummary : maskedSummary.substring(0, 500);
+  /**
+   * 生成凭据掩码摘要：**只根据真实凭据内容生成，绝不信任客户端提交的字符串**。
+   *
+   * <p>参数 {@code ignoredClientSummary} 仅为兼容既有调用保留，不参与结果；返回只包含请求头键名与固定掩码，
+   * 不含任何明文、尾部片段或可逆信息。
+   */
+  private String mask(String ignoredClientSummary, String secretJson) {
     try {
       var node = json.readTree(secretJson);
       var headers = node.path("headers");

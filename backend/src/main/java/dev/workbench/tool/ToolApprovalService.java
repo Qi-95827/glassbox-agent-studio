@@ -271,13 +271,21 @@ public class ToolApprovalService {
                     && java.util.Objects.equals(argsJson, row.getOriginalArgsJson())
                     && row.getStatus() != ToolApprovalStatus.EXPIRED
                     && row.getStatus() != ToolApprovalStatus.PENDING)
-        .filter(
-            row ->
-                specSha256 == null || specSha256.isBlank()
-                    ? true
-                    : specSha256.equals(row.getToolSpecSha256()))
+        .filter(row -> specMatches(specSha256, row.getToolSpecSha256()))
         .findFirst()
         .orElse(null);
+  }
+
+  /**
+   * 规格摘要严格比对：空摘要不再自动视为「匹配」。
+   *
+   * <p>历史工具两侧都为空（v1 未记录规格）仍可复用；只要一侧带摘要而另一侧为空或不同，就必须重建审批，
+   * 杜绝 V2/带规格工具遇到空摘要时跳过比较的漏洞。
+   */
+  private static boolean specMatches(String requested, String stored) {
+    String left = requested == null ? "" : requested.strip();
+    String right = stored == null ? "" : stored.strip();
+    return left.equals(right);
   }
 
   private static ToolApprovalDecision decision(ToolApprovalRequestEntity row) {

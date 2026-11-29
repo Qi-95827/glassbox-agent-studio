@@ -8,6 +8,21 @@ import org.junit.jupiter.api.Test;
 /** 首调归因判定的纯函数：摘录裁剪与「完整注入 / 被压缩丢弃」两种可靠结论。 */
 class HandoffAttributionDecisionTest {
   @Test
+  void excerptIsMaskedBeforeTruncation() {
+    String json =
+        "{\"api_key\":\"sk-live-1234567890\",\"Authorization\":\"Bearer tok-abcdef\","
+            + "\"note\":\"ok\"}";
+    String masked = HandoffAttributionStore.excerpt(json);
+    org.junit.jupiter.api.Assertions.assertFalse(masked.contains("sk-live-1234567890"));
+    org.junit.jupiter.api.Assertions.assertFalse(masked.contains("tok-abcdef"));
+    org.junit.jupiter.api.Assertions.assertTrue(masked.contains("***MASKED***"));
+
+    String text = "Authorization: Bearer sk-test-abcdef\n其余正文";
+    String textMasked = HandoffAttributionStore.excerpt(text);
+    org.junit.jupiter.api.Assertions.assertFalse(textMasked.contains("sk-test-abcdef"));
+  }
+
+  @Test
   void excerptIsTrimmedAndCapped() {
     assertNull(HandoffAttributionStore.excerpt(null));
     assertNull(HandoffAttributionStore.excerpt("   "));

@@ -29,10 +29,18 @@ import org.springframework.web.server.ResponseStatusException;
 public class HandoffEdgeProjector {
   private final JdbcTemplate jdbc;
   private final HandoffAttributionStore attributions;
+  private final dev.workbench.store.RunRecordReadPort runs;
+  private final dev.workbench.ownership.OwnershipService ownership;
 
-  public HandoffEdgeProjector(JdbcTemplate jdbc, HandoffAttributionStore attributions) {
+  public HandoffEdgeProjector(
+      JdbcTemplate jdbc,
+      HandoffAttributionStore attributions,
+      dev.workbench.store.RunRecordReadPort runs,
+      dev.workbench.ownership.OwnershipService ownership) {
     this.jdbc = jdbc;
     this.attributions = attributions;
+    this.runs = runs;
+    this.ownership = ownership;
   }
 
   /** 一次出现；{@code sourceKind} 为 {@code AGENT} 或 {@code SYSTEM_CHECK}。 */
@@ -311,18 +319,35 @@ public class HandoffEdgeProjector {
     return java.util.Collections.unmodifiableMap(values);
   }
 
-  /** 运行与边归属校验：节点不属于该运行即 404，避免跨运行读取。 */
+  /**
+   * 运行归属与有向依赖校验。
+   *
+   * <p>先确认当前会话可读该运行（不可读与不存在统一返回 404，避免泄露存在性），
+   * 再确认 {@code fromNodeId → toNodeId} 在该运行计划中确实是一条有向依赖边；只数两个节点存在不算通过。
+   */
   private void requireEdge(String runId, String fromNodeId, String toNodeId) {
-    Integer count =
+    requireRunOwnership(runId);
+    Integer edge =
         jdbc.queryForObject(
-            "SELECT COUNT(*) FROM plan_nodes n JOIN workflow_plans p ON p.id = n.plan_version_id"
-                + " WHERE p.run_id = ? AND n.id IN (?, ?)",
+            "SELECT COUNT(*) FROM plan_node_dependencies"
+                + " WHERE run_id = ? AND prerequisite_id = ? AND node_id = ?",
             Integer.class,
             runId,
             fromNodeId,
             toNodeId);
-    if (count == null || count < 2)
+    if (edge == null || edge < 1)
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "交接边不属于当前运行。");
+  }
+
+  private void requireRunOwnership(String runId) {
+    String taskId;
+    try {
+      taskId = runs.runSnapshot(runId).taskId().toString();
+    } catch (org.springframework.dao.EmptyResultDataAccessException missing) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在。");
+    }
+    if (taskId == null || !ownership.canReadTask(taskId))
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在。");
   }
 
   static String normalizeKind(String receiverKind) {

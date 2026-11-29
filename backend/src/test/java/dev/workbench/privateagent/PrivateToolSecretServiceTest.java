@@ -132,11 +132,15 @@ class PrivateToolSecretServiceTest {
   }
 
   @Test
-  void versionsViewNeverReturnsCiphertext() {
-    service.rotate("tool-1", secret("token"), "Authorization ****");
+  void versionsViewNeverReturnsCiphertextAndIgnoresClientMask() {
+    // 客户端提交的摘要字符串不可信：服务端必须根据真实凭据重新生成。
+    service.rotate("tool-1", secret("token"), "Authorization **** 客户端伪造");
     var views = service.versions("tool-1");
     assertEquals(1, views.size());
-    assertEquals("Authorization ****", views.getFirst().maskedSummary());
+    var masked = views.getFirst().maskedSummary();
+    assertTrue(masked.contains("Authorization"), "摘要应包含真实请求头键名");
+    assertTrue(masked.contains("****"), "摘要应保留固定掩码");
+    assertTrue(!masked.contains("客户端伪造"), "不得直存客户端提交的摘要");
     assertNotNull(views.getFirst().createdAt());
     assertEquals(null, views.getFirst().revokedAt());
   }

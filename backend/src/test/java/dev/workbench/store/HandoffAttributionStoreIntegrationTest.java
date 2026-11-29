@@ -45,6 +45,24 @@ class HandoffAttributionStoreIntegrationTest {
   }
 
   @Test
+  void excerptIsMaskedBeforePersisting() {
+    String runId = UUID.randomUUID().toString();
+    String attemptId = UUID.randomUUID().toString();
+    String dependency = UUID.randomUUID().toString();
+    store.accept(
+        attemptId,
+        dependency,
+        runId,
+        120,
+        "{\"api_key\":\"sk-live-abcdef\",\"Authorization\":\"Bearer tok-123456\",\"ok\":1}");
+    var row = store.attribution(attemptId, dependency).orElseThrow();
+    String excerpt = row.excerptPreview();
+    org.junit.jupiter.api.Assertions.assertFalse(excerpt.contains("sk-live-abcdef"));
+    org.junit.jupiter.api.Assertions.assertFalse(excerpt.contains("tok-123456"));
+    store.deleteRun(runId);
+  }
+
+  @Test
   void purgeReceiptIsIdempotentAndScopedByRun() {
     String runId = UUID.randomUUID().toString();
     String callId = UUID.randomUUID().toString();

@@ -115,6 +115,8 @@ public record PrivateToolSpec(
     String executor = normalizeExecutor(executorKind);
     List<String> extensions = readExtensions(json, fileExtensionsJson);
     Http http = "HTTP".equals(executor) ? parseHttp(json, configJson) : null;
+    if (http != null && secretVersion != null && !http.origin().startsWith("https://"))
+      throw new IllegalArgumentException("携密 HTTP 工具必须使用 https 目标，明文 http 一律拒绝。");
     String normalizedConfig = http == null ? null : writeHttp(json, http);
     String protocol =
         specProtocol == null || specProtocol.isBlank() ? PROTOCOL_V1 : specProtocol.strip();

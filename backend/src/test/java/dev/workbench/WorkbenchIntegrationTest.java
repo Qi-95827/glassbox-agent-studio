@@ -617,6 +617,17 @@ class WorkbenchIntegrationTest {
             checkEdge.getFirst().receiverId());
     assertEquals("NOT_APPLICABLE", checkDetail.receiver().values().get("modelAttribution"));
     assertEquals("NOT_APPLICABLE", checkDetail.receiver().values().get("toolFunnel"));
+
+    // 有向依赖校验：反边、非相邻节点对、跨运行都必须 404，而不是「两个节点都存在」就放行。
+    assertThrows(
+        org.springframework.web.server.ResponseStatusException.class,
+        () -> handoffs.occurrences(id, nodes.get(1).id().toString(), nodes.get(0).id().toString()));
+    assertThrows(
+        org.springframework.web.server.ResponseStatusException.class,
+        () -> handoffs.occurrences(id, nodes.get(2).id().toString(), nodes.get(0).id().toString()));
+    assertThrows(
+        org.springframework.web.server.ResponseStatusException.class,
+        () -> handoffs.occurrences(id, nodes.get(0).id().toString(), nodes.get(0).id().toString()));
     var summaryEdge =
         handoffs.occurrences(id, nodes.get(1).id().toString(), nodes.get(2).id().toString());
     assertEquals(1, summaryEdge.size(), "汇总节点必须恰好接收一次检查产出");
