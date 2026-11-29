@@ -181,4 +181,34 @@ class HandoffFirstCallAttributionIntegrationTest {
         "载荷清理后透视必须降级为已清理，而不是显示可查看");
   }
 
+  @Test
+  void boundCallWithoutPayloadAndWithoutPurgeReceiptIsUnavailable() throws Exception {
+    String runId = launchTwoNodeBlueprint();
+    assertEquals("COMPLETED", awaitTerminal(runId));
+    var row =
+        jdbc.queryForList(
+            "SELECT model_call_id FROM workflow_handoff_context_attributions WHERE run_id = ?",
+            runId)
+            .getFirst();
+    String modelCallId = String.valueOf(row.get("MODEL_CALL_ID"));
+    assertNotNull(modelCallId, "首调必须已绑定模型调用");
+    jdbc.update("DELETE FROM model_call_payloads WHERE model_call_id = ?", modelCallId);
+
+    var nodes = plans.find(runId);
+    var analyze = nodes.stream().filter(node -> "analyze".equals(node.key())).findFirst().orElseThrow();
+    var review = nodes.stream().filter(node -> "review".equals(node.key())).findFirst().orElseThrow();
+    var edge = handoffs.occurrences(runId, analyze.id().toString(), review.id().toString());
+    var detail =
+        handoffs.detail(
+            runId,
+            analyze.id().toString(),
+            review.id().toString(),
+            "AGENT",
+            edge.getFirst().receiverId());
+    assertEquals(
+        "UNAVAILABLE",
+        detail.receiver().values().get("payloadAvailability"),
+        "已绑定调用但既无载荷也无清理凭证时必须判为不可用，不能误判 AVAILABLE");
+  }
+
 }

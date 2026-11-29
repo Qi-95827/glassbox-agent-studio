@@ -51,10 +51,13 @@ public class ExecutionViewController {
     if (hasKind != hasId)
       throw new IllegalArgumentException("receiverKind 与 receiverId 必须同时提供。");
     var occurrences = handoffs.occurrences(id, fromNodeId, toNodeId);
-    if (!hasKind)
-      return java.util.Map.of(
-          "occurrences", occurrences,
-          "latest", occurrences.isEmpty() ? null : occurrences.getFirst());
+    if (!hasKind) {
+      // 尚未认领的真实边也必须 200 空态：Map.of 不接受 null，这里用可变 Map 保留 latest=null。
+      var response = new java.util.LinkedHashMap<String, Object>();
+      response.put("occurrences", occurrences);
+      response.put("latest", occurrences.isEmpty() ? null : occurrences.getFirst());
+      return response;
+    }
     return handoffs.detail(
         id,
         fromNodeId,
