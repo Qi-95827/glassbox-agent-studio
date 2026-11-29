@@ -33,6 +33,14 @@ public class ToolApprovalRequestEntity {
   @Column(name = "tool_version", nullable = false)
   private int toolVersion;
 
+  /** 服务端解析出的工具规格摘要；V2 审批复用必须逐字匹配，历史行保留空值。 */
+  @Column(name = "tool_spec_sha256", length = 64)
+  private String toolSpecSha256;
+
+  /** 实际生效参数的规范化摘要；只在批准（含改参）的同一次条件更新中写入。 */
+  @Column(name = "final_args_sha256", length = 64)
+  private String finalArgsSha256;
+
   @JdbcTypeCode(SqlTypes.LONGVARCHAR)
   @Column(name = "original_args_json", nullable = false)
   private String originalArgsJson;
@@ -81,6 +89,34 @@ public class ToolApprovalRequestEntity {
       String riskReason,
       String requestedAt,
       String expiresAt) {
+    this(
+        id,
+        runId,
+        nodeId,
+        agentId,
+        toolName,
+        toolVersion,
+        originalArgsJson,
+        riskLevel,
+        riskReason,
+        requestedAt,
+        expiresAt,
+        null);
+  }
+
+  public ToolApprovalRequestEntity(
+      String id,
+      String runId,
+      String nodeId,
+      String agentId,
+      String toolName,
+      int toolVersion,
+      String originalArgsJson,
+      String riskLevel,
+      String riskReason,
+      String requestedAt,
+      String expiresAt,
+      String toolSpecSha256) {
     this.id = id;
     this.runId = runId;
     this.nodeId = nodeId;
@@ -93,6 +129,7 @@ public class ToolApprovalRequestEntity {
     this.status = ToolApprovalStatus.PENDING;
     this.requestedAt = requestedAt;
     this.expiresAt = expiresAt;
+    this.toolSpecSha256 = toolSpecSha256;
   }
 
   public void decide(
@@ -101,11 +138,23 @@ public class ToolApprovalRequestEntity {
       String editedArgsJson,
       String reason,
       String decidedAt) {
+    decide(status, action, editedArgsJson, reason, decidedAt, null);
+  }
+
+  /** 同一次条件更新里写入动作、生效参数与参数摘要，避免「已批准但没有可核对摘要」的中间态。 */
+  public void decide(
+      ToolApprovalStatus status,
+      String action,
+      String editedArgsJson,
+      String reason,
+      String decidedAt,
+      String finalArgsSha256) {
     this.status = status;
     this.decisionAction = action;
     this.editedArgsJson = editedArgsJson;
     this.decisionReason = reason;
     this.decidedAt = decidedAt;
+    this.finalArgsSha256 = finalArgsSha256;
   }
 
   public void expire(String decidedAt) {
@@ -137,6 +186,14 @@ public class ToolApprovalRequestEntity {
 
   public int getToolVersion() {
     return toolVersion;
+  }
+
+  public String getToolSpecSha256() {
+    return toolSpecSha256;
+  }
+
+  public String getFinalArgsSha256() {
+    return finalArgsSha256;
   }
 
   public String getOriginalArgsJson() {

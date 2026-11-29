@@ -1,9 +1,7 @@
 package dev.workbench.privateagent;
 
-import static dev.workbench.privateagent.PrivateComponentSupport.normalizeExtension;
 import static dev.workbench.privateagent.PrivateComponentSupport.readList;
 import static dev.workbench.privateagent.PrivateComponentSupport.requireEditable;
-import static dev.workbench.privateagent.PrivateComponentSupport.sha256;
 import static dev.workbench.privateagent.PrivateComponentSupport.text;
 import static dev.workbench.privateagent.PrivateComponentSupport.write;
 
@@ -11,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.workbench.domain.ExecutionScopeResolver;
 import dev.workbench.domain.WorkbenchIds;
 import dev.workbench.domain.WorkbenchTime;
+import dev.workbench.framework.tool.PrivateToolSpec;
 import dev.workbench.persistence.entity.PrivateToolEntity;
 import dev.workbench.persistence.entity.PrivateToolVersionEntity;
 import dev.workbench.persistence.repository.PrivateToolRepository;
@@ -22,27 +21,36 @@ import java.util.List;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
-/** 私有工具配置的草稿、发布版本与归档；只保存声明，不授予额外运行权限。 */
+/**
+ * 私有工具配置的草稿、发布版本与归档。
+ *
+ * <p>v2 契约：保存时冻结执行器、风险、扩展名与配置，并计算 {@code private-tool-v2} 规范摘要；HTTP 工具必须
+ * 引用一个有效凭据版本，轮换与「发布引用新版本的工具版本」在同一事务内完成，凭据明文永不返回。
+ */
 @Service
 public class PrivateToolConfigService {
-  private static final java.util.Set<String> TOOL_EXECUTORS =
-      java.util.Set.of("READ", "SEARCH");
-
   private final PrivateToolRepository tools;
   private final PrivateToolVersionRepository toolVersions;
+  private final PrivateToolSecretService secrets;
   private final ExecutionScopeResolver scopes;
   private final ObjectMapper json;
+  private final TransactionTemplate transactions;
 
   public PrivateToolConfigService(
       PrivateToolRepository tools,
       PrivateToolVersionRepository toolVersions,
+      PrivateToolSecretService secrets,
       ExecutionScopeResolver scopes,
-      ObjectMapper json) {
+      ObjectMapper json,
+      TransactionTemplate transactions) {
     this.tools = tools;
     this.toolVersions = toolVersions;
+    this.secrets = secrets;
     this.scopes = scopes;
     this.json = json;
+    this.transactions = transactions;
   }
 
   public List<ToolView> tools() {
@@ -60,23 +68,87 @@ public class PrivateToolConfigService {
             scope(),
             request.name().strip(),
             WorkbenchTime.now());
-    apply(row, request);
+    applyDraft(row, request);
+    Integer secretVersion = null;
+    if ("HTTP".equals(row.getExecutorKind()) && hasText(request.secretJson())) {
+      // 先落草稿行，凭据表的外键要求工具行已存在。
+      tools.saveAndFlush(row);
+      secretVersion = secrets.rotateInTransaction(row.getId(), request.secretJson(), request.secretMaskedSummary()).secretVersion();
+      row.setSecretVersion(secretVersion);
+    }
+    PrivateToolSpec spec = specOf(row);
+    row.setSpecProtocol(spec.specProtocol());
+    row.setRiskLevel(spec.riskLevel());
+    row.setConfigJson(spec.configJson());
+    row.setDraftSha256(spec.specSha256());
+    row.setUpdatedAt(WorkbenchTime.now());
     return toolView(tools.saveAndFlush(row));
   }
 
-  @Transactional
+  /**
+   * 更新草稿；携带新凭据时在同一事务内轮换并引用新版本。
+   *
+   * <p>写锁覆盖提交：轮换提交后的发送一定看到撤销，提交前开始的发送保留旧结果。
+   */
   public ToolView updateTool(String id, ToolRequest request) {
+    validateTool(request);
+    var lock = secrets.lockFor(id).writeLock();
+    lock.lock();
+    try {
+      ToolView view =
+          transactions.execute(
+              status -> {
+                var row = ownTool(id);
+                requireEditable(row.getStatus());
+                applyDraft(row, request);
+                if ("HTTP".equals(row.getExecutorKind()) && hasText(request.secretJson())) {
+                  var rotation =
+                      secrets.rotateInTransaction(
+                          row.getId(), request.secretJson(), request.secretMaskedSummary());
+                  row.setSecretVersion(rotation.secretVersion());
+                }
+                PrivateToolSpec spec = specOf(row);
+                row.setSpecProtocol(spec.specProtocol());
+                row.setRiskLevel(spec.riskLevel());
+                row.setConfigJson(spec.configJson());
+                row.setDraftSha256(spec.specSha256());
+                row.setUpdatedAt(WorkbenchTime.now());
+                return toolView(tools.saveAndFlush(row));
+              });
+      if (view == null) throw new IllegalStateException("工具更新事务未提交。");
+      return view;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** 单独轮换凭据：只在草稿窗口内允许，发布版本永远引用发布时的版本号。 */
+  @Transactional
+  public ToolView rotateSecret(String id, String secretJson, String maskedSummary) {
     var row = ownTool(id);
     requireEditable(row.getStatus());
-    validateTool(request);
-    apply(row, request);
-    return toolView(tools.saveAndFlush(row));
+    if (!"HTTP".equals(row.getExecutorKind()))
+      throw new IllegalArgumentException("只有受控 HTTP 工具需要轮换凭据。");
+    var lock = secrets.lockFor(id).writeLock();
+    lock.lock();
+    try {
+      var rotation = secrets.rotateInTransaction(id, secretJson, maskedSummary);
+      row.setSecretVersion(rotation.secretVersion());
+      row.setUpdatedAt(WorkbenchTime.now());
+      return toolView(tools.saveAndFlush(row));
+    } finally {
+      lock.unlock();
+    }
   }
 
   @Transactional
   public ToolView publishTool(String id) {
     var row = ownTool(id);
     requireEditable(row.getStatus());
+    PrivateToolSpec spec = specOf(row);
+    if ("HTTP".equals(spec.executorKind()) && spec.secretVersion() == null)
+      throw new IllegalArgumentException("受控 HTTP 工具发布前必须先保存凭据。");
+    if (spec.secretVersion() != null) secrets.requireLive(row.getId(), spec.secretVersion());
     int version = row.getCurrentVersion() + 1;
     String now = WorkbenchTime.now();
     toolVersions.saveAndFlush(
@@ -85,9 +157,13 @@ public class PrivateToolConfigService {
             version,
             row.getName(),
             row.getDescription(),
-            row.getExecutorKind(),
+            spec.executorKind(),
             row.getFileExtensionsJson(),
-            toolSpecSha(row),
+            spec.specProtocol(),
+            spec.riskLevel(),
+            spec.configJson(),
+            spec.secretVersion(),
+            spec.specSha256(),
             now));
     row.setCurrentVersion(version);
     row.setStatus("PUBLISHED");
@@ -108,18 +184,28 @@ public class PrivateToolConfigService {
     ownTool(id);
     return toolVersions.findByToolIdOrderByVersionDesc(id).stream()
         .map(
-            row ->
-                toolView(
-                    row.getToolId(),
-                    row.getName(),
-                    row.getDescription(),
-                    row.getExecutorKind(),
-                    readList(json, row.getFileExtensionsJson()),
-                    "PUBLISHED",
-                    row.getVersion(),
-                    false,
-                    null,
-                    row.getCreatedAt()))
+            row -> {
+              PrivateToolSpec spec = specOf(row);
+              return new ToolView(
+                  row.getToolId(),
+                  row.getName(),
+                  row.getDescription(),
+                  spec.executorKind(),
+                  executorLabel(spec),
+                  readList(json, row.getFileExtensionsJson()),
+                  "PUBLISHED",
+                  row.getVersion(),
+                  false,
+                  null,
+                  row.getCreatedAt(),
+                  spec.specProtocol(),
+                  spec.riskLevel(),
+                  spec.configJson(),
+                  spec.secretVersion(),
+                  secretSummary(row.getToolId(), spec.secretVersion()),
+                  spec.http() == null ? null : spec.http().origin(),
+                  spec.http() == null ? null : spec.http().method());
+            })
         .toList();
   }
 
@@ -139,58 +225,91 @@ public class PrivateToolConfigService {
             () -> new IllegalArgumentException("工具版本不存在：" + ref.id() + " v" + version));
   }
 
+  /** 把发布版本解析成可参与装配的规范声明；历史 v1 行按只读协议解析。 */
+  PrivateToolSpec specOf(PrivateToolVersionEntity row) {
+    return PrivateToolSpec.parse(
+            json,
+            row.getToolId(),
+            row.getName(),
+            row.getDescription(),
+            row.getExecutorKind(),
+            row.getSpecProtocol(),
+            row.getRiskLevel(),
+            row.getFileExtensionsJson(),
+            row.getConfigJson(),
+            row.getSecretVersion())
+        .withVersion(row.getVersion());
+  }
+
+  private PrivateToolSpec specOf(PrivateToolEntity row) {
+    return PrivateToolSpec.parse(
+        json,
+        row.getId(),
+        row.getName(),
+        row.getDescription(),
+        row.getExecutorKind(),
+        row.getSpecProtocol(),
+        row.getRiskLevel(),
+        row.getFileExtensionsJson(),
+        row.getConfigJson(),
+        row.getSecretVersion());
+  }
+
   private ToolView toolView(PrivateToolEntity row) {
-    List<String> extensions = readList(json, row.getFileExtensionsJson());
+    PrivateToolSpec spec = specOf(row);
     boolean changed =
         row.getCurrentVersion() < 1
-            || !toolSpecSha(row)
+            || !spec
+                .specSha256()
                 .equals(
                     toolVersions
                         .findByToolIdAndVersion(row.getId(), row.getCurrentVersion())
                         .map(PrivateToolVersionEntity::getSpecSha256)
                         .orElse(""));
-    return toolView(
+    return new ToolView(
         row.getId(),
         row.getName(),
         row.getDescription(),
-        row.getExecutorKind(),
-        extensions,
+        spec.executorKind(),
+        executorLabel(spec),
+        spec.fileExtensions(),
         row.getStatus(),
         row.getCurrentVersion(),
         changed,
         row.getArchivedAt(),
-        row.getUpdatedAt());
+        row.getUpdatedAt(),
+        spec.specProtocol(),
+        spec.riskLevel(),
+        spec.configJson(),
+        row.getSecretVersion(),
+        secretSummary(row.getId(), row.getSecretVersion()),
+        spec.http() == null ? null : spec.http().origin(),
+        spec.http() == null ? null : spec.http().method());
   }
 
-  private ToolView toolView(
-      String id,
-      String name,
-      String description,
-      String executorKind,
-      List<String> extensions,
-      String status,
-      int version,
-      boolean changed,
-      String archivedAt,
-      String updatedAt) {
-    return new ToolView(
-        id,
-        name,
-        description,
-        executorKind,
-        "SEARCH".equals(executorKind) ? "授权搜索" : "授权读取",
-        extensions,
-        status,
-        version,
-        changed,
-        archivedAt,
-        updatedAt);
+  private String secretSummary(String toolId, Integer secretVersion) {
+    if (secretVersion == null) return null;
+    return secrets.versions(toolId).stream()
+        .filter(view -> view.secretVersion() == secretVersion)
+        .map(PrivateToolSecretService.SecretView::maskedSummary)
+        .findFirst()
+        .orElse(null);
   }
 
-  private void apply(PrivateToolEntity row, ToolRequest request) {
+  private static String executorLabel(PrivateToolSpec spec) {
+    return switch (spec.executorKind()) {
+      case "SEARCH" -> "授权搜索";
+      case "WRITE" -> "受控单文件写入";
+      case "HTTP" -> "受控 HTTP 调用";
+      default -> "授权读取";
+    };
+  }
+
+  /** 草稿字段写入；协议与摘要统一由 {@link PrivateToolSpec} 计算，不在这里手拼。 */
+  private void applyDraft(PrivateToolEntity row, ToolRequest request) {
     row.setName(request.name().strip());
     row.setDescription(request.description().strip());
-    row.setExecutorKind(request.executorKind());
+    row.setExecutorKind(request.executorKind().strip().toUpperCase(java.util.Locale.ROOT));
     List<String> extensions =
         request.fileExtensions() == null
             ? List.of()
@@ -199,20 +318,44 @@ public class PrivateToolConfigService {
                 .distinct()
                 .toList();
     row.setFileExtensionsJson(write(json, extensions));
-    row.setDraftSha256(toolSpecSha(row));
-    row.setUpdatedAt(WorkbenchTime.now());
+    boolean legacyReadOnly =
+        "READ".equals(row.getExecutorKind()) || "SEARCH".equals(row.getExecutorKind());
+    boolean v2 =
+        request.specProtocol() != null
+            || request.configJson() != null
+            || request.secretJson() != null
+            || !legacyReadOnly;
+    // 只要执行器不是历史只读两种，或显式声明 v2，就按 v2 协议保存。
+    row.setSpecProtocol(
+        request.specProtocol() == null || request.specProtocol().isBlank()
+            ? (v2 ? PrivateToolSpec.PROTOCOL_V2 : PrivateToolSpec.PROTOCOL_V1)
+            : request.specProtocol().strip());
+    row.setRiskLevel(request.riskLevel() == null ? null : request.riskLevel().strip().toUpperCase(java.util.Locale.ROOT));
+    row.setConfigJson(request.configJson() == null ? null : request.configJson().strip());
   }
 
   private void validateTool(ToolRequest request) {
     if (request == null) throw new IllegalArgumentException("工具配置不能为空。");
     text(request.name(), 120, "工具名称");
     text(request.description(), 300, "工具说明");
-    if (!TOOL_EXECUTORS.contains(request.executorKind()))
-      throw new IllegalArgumentException("首批私有工具只允许受信读取或授权搜索执行器。");
-    if (request.fileExtensions() == null || request.fileExtensions().isEmpty())
+    String executor =
+        request.executorKind() == null
+            ? ""
+            : request.executorKind().strip().toUpperCase(java.util.Locale.ROOT);
+    if (!PrivateToolSpec.EXECUTORS.contains(executor))
+      throw new IllegalArgumentException("私有工具执行器只允许读取、搜索、受控写入或受控 HTTP。");
+    boolean needsExtensions = !"HTTP".equals(executor);
+    if (needsExtensions
+        && (request.fileExtensions() == null || request.fileExtensions().isEmpty()))
       throw new IllegalArgumentException("请至少填写一个允许的文件扩展名，例如 .jsx。");
-    if (request.fileExtensions().size() > 10)
+    if (request.fileExtensions() != null && request.fileExtensions().size() > 10)
       throw new IllegalArgumentException("文件扩展名最多 10 个。");
+    if ("WRITE".equals(executor) && (!needsExtensions))
+      throw new IllegalArgumentException("受控写入必须声明允许的文件扩展名。");
+  }
+
+  private static boolean hasText(String value) {
+    return value != null && !value.isBlank();
   }
 
   private PrivateToolEntity ownTool(String id) {
@@ -223,20 +366,5 @@ public class PrivateToolConfigService {
 
   private String scope() {
     return scopes.current().ownerScopeKey();
-  }
-
-  private static String toolSpecSha(PrivateToolEntity row) {
-    return toolSpecSha(
-        row.getId(),
-        row.getName(),
-        row.getDescription(),
-        row.getExecutorKind(),
-        row.getFileExtensionsJson());
-  }
-
-  private static String toolSpecSha(
-      String id, String name, String description, String kind, String extensions) {
-    return sha256(
-        String.join("\n", "private-tool-v1", id, name, description, kind, extensions));
   }
 }

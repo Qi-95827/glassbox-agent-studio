@@ -4,6 +4,9 @@ import dev.workbench.privateagent.PrivateComponentModels.AgentRequest;
 import dev.workbench.privateagent.PrivateComponentModels.AgentVersionView;
 import dev.workbench.privateagent.PrivateComponentModels.AgentView;
 import dev.workbench.privateagent.PrivateComponentModels.Draft;
+import dev.workbench.privateagent.PrivateComponentModels.PreviewRequest;
+import dev.workbench.privateagent.PrivateComponentModels.PreviewView;
+import dev.workbench.privateagent.PrivateComponentModels.RecipeView;
 import dev.workbench.privateagent.PrivateComponentModels.SkillRequest;
 import dev.workbench.privateagent.PrivateComponentModels.SkillView;
 import dev.workbench.privateagent.PrivateComponentModels.ToolRequest;
@@ -22,12 +25,20 @@ public class PrivateComponentService {
   private final PrivateSkillService skills;
   private final PrivateToolConfigService tools;
   private final PrivateAgentService agents;
+  private final PrivateAgentStudioService studio;
+  private final dev.workbench.domain.ExecutionScopeResolver scopes;
 
   public PrivateComponentService(
-      PrivateSkillService skills, PrivateToolConfigService tools, PrivateAgentService agents) {
+      PrivateSkillService skills,
+      PrivateToolConfigService tools,
+      PrivateAgentService agents,
+      PrivateAgentStudioService studio,
+      dev.workbench.domain.ExecutionScopeResolver scopes) {
     this.skills = skills;
     this.tools = tools;
     this.agents = agents;
+    this.studio = studio;
+    this.scopes = scopes;
   }
 
   public List<SkillView> skills() {
@@ -108,5 +119,20 @@ public class PrivateComponentService {
 
   public Draft draftFromIdea(String idea, String mode) {
     return agents.draftFromIdea(idea, mode);
+  }
+
+  /** 同源权限漏斗预览：与运行装配共享同一份授予解析。 */
+  public PreviewView previewFunnel(PreviewRequest request) {
+    return studio.preview(scopes.current().ownerScopeKey(), request);
+  }
+
+  /** 无密钥配方：只读导出固定版本声明与工具摘要。 */
+  public RecipeView recipe(String agentId, int version) {
+    return studio.recipe(scopes.current().ownerScopeKey(), agentId, version);
+  }
+
+  /** 轮换携密工具的凭据版本；返回值只含掩码摘要。 */
+  public ToolView rotateToolSecret(String id, String secretJson, String maskedSummary) {
+    return tools.rotateSecret(id, secretJson, maskedSummary);
   }
 }

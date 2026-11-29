@@ -27,7 +27,7 @@ import org.springframework.stereotype.Service;
 /** 从设计思路生成本地规则或模型草稿；只建议当前账号可见的已发布组件。 */
 @Service
 public class PrivateAgentDraftService {
-  private static final Set<String> AGENT_ROLES = Set.of("ANALYST", "REVIEWER");
+  private static final Set<String> AGENT_ROLES = Set.of("ANALYST", "CODER", "REVIEWER");
 
   private final PrivateSkillRepository skills;
   private final PrivateSkillVersionRepository skillVersions;
@@ -139,12 +139,12 @@ public class PrivateAgentDraftService {
           """
           你是私有 Agent 装配助手。根据用户设计思路输出一个 JSON 对象，不要输出解释或 Markdown：
           name（最多 120 字）、description（最多 300 字）、responsibility（最多 2000 字）、
-          outputRequirements（最多 2000 字）、permissionRole（ANALYST 或 REVIEWER）、
+          outputRequirements（最多 2000 字）、permissionRole（ANALYST、CODER 或 REVIEWER）、
           recommendable（布尔）、modelStrategy（INHERIT_TASK 或 FIXED）、
           modelMode（FIXED 时 mock 或 deepseek，否则 mock）、openQuestions（最多 5 条字符串）、
           skillRefs（从下方 Skill 代号中选择，最多 5 个）、toolRefs（从下方工具代号中选择，最多 5 个）。
           只能引用下方当前用户可见的已发布 Skill 和工具代号，不能虚构 ID、文件、命令、凭据或审批。
-          建议只是可编辑草稿，用户确认后才保存；ANALYST 允许只读，REVIEWER 不声明工作区工具。
+          建议只是可编辑草稿，用户确认后才保存；ANALYST 只读、CODER 可声明受控写入与受控 HTTP、REVIEWER 不声明任何工具。
           可用 Skill：
           """
               + skillSummary

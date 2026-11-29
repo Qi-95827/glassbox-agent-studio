@@ -40,6 +40,33 @@ public interface ToolApprovalRequestRepository
       @org.springframework.data.repository.query.Param("reason") String reason,
       @org.springframework.data.repository.query.Param("decidedAt") String decidedAt);
 
+  /**
+   * 原子决策并同一次写入实际生效参数的规范化摘要。
+   *
+   * <p>摘要与批准动作必须在同一条 UPDATE 里落库，否则会出现「已批准但无摘要」的窗口， 让 V2 复用校验无法判断该批准单是否可信。
+   *
+   * @return 影响行数；1 表示本次决策生效，0 表示已被其它路径处理
+   */
+  @org.springframework.data.jpa.repository.Modifying(
+      flushAutomatically = true,
+      clearAutomatically = true)
+  @org.springframework.transaction.annotation.Transactional
+  @org.springframework.data.jpa.repository.Query(
+      "update ToolApprovalRequestEntity r set r.status = :next, r.decisionAction = :action,"
+          + " r.editedArgsJson = :editedArgs, r.decisionReason = :reason, r.decidedAt = :decidedAt,"
+          + " r.finalArgsSha256 = :finalArgsSha256"
+          + " where r.id = :id and r.runId = :runId and r.status = :expected")
+  int decideIfPendingWithDigest(
+      @org.springframework.data.repository.query.Param("id") String id,
+      @org.springframework.data.repository.query.Param("runId") String runId,
+      @org.springframework.data.repository.query.Param("expected") ToolApprovalStatus expected,
+      @org.springframework.data.repository.query.Param("next") ToolApprovalStatus next,
+      @org.springframework.data.repository.query.Param("action") String action,
+      @org.springframework.data.repository.query.Param("editedArgs") String editedArgs,
+      @org.springframework.data.repository.query.Param("reason") String reason,
+      @org.springframework.data.repository.query.Param("decidedAt") String decidedAt,
+      @org.springframework.data.repository.query.Param("finalArgsSha256") String finalArgsSha256);
+
   /** 级联作废某运行的遗留待审批单（取消、超时、重启清理）。 */
   @org.springframework.data.jpa.repository.Modifying(
       flushAutomatically = true,

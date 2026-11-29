@@ -1,10 +1,12 @@
 package dev.workbench.infrastructure.mcp;
 
+import dev.workbench.framework.agent.definition.PrivateAgentDefinitionSource;
 import dev.workbench.persistence.entity.UserMcpServerEntity;
 import dev.workbench.persistence.entity.UserMcpToolEntity;
 import dev.workbench.persistence.repository.UserMcpServerRepository;
 import dev.workbench.persistence.repository.UserMcpToolRepository;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import org.springframework.stereotype.Component;
 
@@ -13,6 +15,9 @@ import org.springframework.stereotype.Component;
  *
  * <p>工具名固定为 {@code mcp::<serverSlug>::<toolName>}；所有调用仍必须经过 ToolGateway 六道安检门
  * 与 Gate 5.5 高危审批，模型或 MCP Server 都不能绕过项目授权。
+ *
+ * <p>V7-1 起私有 Agent v2 可以固定一个 MCP 子集：{@code pinnedRefs} 为 {@code null} 时沿用「全部已启用」
+ * 的历史行为（v1 兼容），为空列表时明确授予 0 项。
  */
 @Component
 public class McpToolProvider {
@@ -30,7 +35,19 @@ public class McpToolProvider {
   }
 
   public List<Binding> bindingsForRun(String runId) {
+    return bindingsForRun(runId, null);
+  }
+
+  /**
+   * 按白名单精确筛选绑定。
+   *
+   * <p>漂移策略：工具被禁用/删除 → 直接不装配（运行期重置为不可用）；风险升级 → 保留绑定但由准入层拒绝；
+   * schema 漂移 → 仍然装配，但 {@link Binding#schemaDrifted()} 为真，审批必须重新发起。
+   */
+  public List<Binding> bindingsForRun(
+      String runId, List<PrivateAgentDefinitionSource.McpToolRefSpec> pinnedRefs) {
     if (runId == null || runId.isBlank()) return List.of();
+    if (pinnedRefs != null && pinnedRefs.isEmpty()) return List.of();
     String taskId;
     try {
       taskId = ownership.taskIdOfRun(runId);
@@ -41,23 +58,85 @@ public class McpToolProvider {
         ownership
             .owner(dev.workbench.ownership.OwnershipService.TASK, taskId)
             .orElse("LOCAL");
+    var byName = new LinkedHashMap<String, PrivateAgentDefinitionSource.McpToolRefSpec>();
+    if (pinnedRefs != null)
+      for (var ref : pinnedRefs) {
+        if (ref == null) continue;
+        byName.put(key(ref.serverSlug(), ref.toolName()), ref);
+      }
     var result = new ArrayList<Binding>();
     for (var server : servers.findByOwnerScopeKeyAndEnabledTrueOrderByUpdatedAtDesc(owner)) {
       for (var tool : tools.findByServerIdAndEnabledTrueOrderByNameAsc(server.getId())) {
-        result.add(new Binding(server, tool));
+        Binding binding = new Binding(server, tool, null);
+        if (pinnedRefs == null) {
+          result.add(binding);
+          continue;
+        }
+        var pinned = byName.get(key(server.getSlug(), tool.getName()));
+        if (pinned == null) continue;
+        result.add(new Binding(server, tool, pinned));
       }
     }
     return result;
   }
 
-  public record Binding(UserMcpServerEntity server, UserMcpToolEntity tool) {
+  private static String key(String slug, String toolName) {
+    return (slug == null ? "" : slug) + "::" + (toolName == null ? "" : toolName);
+  }
+
+  /** 一条可装配的外部工具绑定；{@code pinned} 为空表示历史「全部启用」语义。 */
+  public record Binding(
+      UserMcpServerEntity server,
+      UserMcpToolEntity tool,
+      PrivateAgentDefinitionSource.McpToolRefSpec pinned) {
+    /** 兼容既有测试与历史调用：按「全部启用」语义构造。 */
+    public Binding(UserMcpServerEntity server, UserMcpToolEntity tool) {
+      this(server, tool, null);
+    }
+
     public String exposedName() {
       String slug = server.getSlug() == null ? "server" : server.getSlug();
       return "mcp::" + slug + "::" + tool.getName();
     }
 
     public String riskLevel() {
-      return tool.getRiskLevel() == null ? "HIGH" : tool.getRiskLevel();
+      String current = tool.getRiskLevel() == null ? "HIGH" : tool.getRiskLevel();
+      // 风险只升不降：固定的历史风险快照也是下限，重探测降级不能把审批要求抹掉。
+      if (pinned != null && pinned.riskLevel() != null) {
+        boolean upgraded =
+            rank(current) >= rank(pinned.riskLevel());
+        return upgraded ? current : pinned.riskLevel();
+      }
+      return current;
+    }
+
+    /** schema 与固定摘要不一致时，审批必须重新发起。 */
+    public boolean schemaDrifted() {
+      if (pinned == null || pinned.schemaSha256() == null || pinned.schemaSha256().isBlank())
+        return false;
+      String current = schemaSha256();
+      return current.isEmpty() || !current.equals(pinned.schemaSha256());
+    }
+
+    /** 当前探测缓存的 schema 摘要；没有 schema 时为空串。 */
+    public String schemaSha256() {
+      String schema = tool.getInputSchemaJson();
+      if (schema == null || schema.isBlank()) return "";
+      return dev.workbench.framework.tool.CanonicalJson.sha256(schema);
+    }
+
+    /** 审批与装配共用同一份规格摘要：漂移后用空串强制重新审批。 */
+    public String specSha256() {
+      if (pinned == null) return schemaSha256();
+      return schemaDrifted() ? "" : pinned.schemaSha256();
+    }
+
+    private static int rank(String level) {
+      return switch (level == null ? "" : level.toUpperCase(java.util.Locale.ROOT)) {
+        case "LOW" -> 0;
+        case "MEDIUM" -> 1;
+        default -> 2;
+      };
     }
   }
 }

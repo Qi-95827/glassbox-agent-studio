@@ -68,7 +68,26 @@ public class ToolApprovalService {
       String argsJson,
       ToolRiskAssessment risk,
       Runnable check) {
-    var existing = latestReusable(runId, nodeId, toolName, argsJson);
+    return await(runId, nodeId, agentId, toolName, toolVersion, argsJson, risk, check, "");
+  }
+
+  /**
+   * 携带工具规格摘要的审批等待。
+   *
+   * <p>规格摘要参与复用匹配：工具版本、配置或 MCP schema 一旦变化，旧批准单不再复用，必须重新审批。
+   */
+  public ToolApprovalDecision await(
+      String runId,
+      UUID nodeId,
+      String agentId,
+      String toolName,
+      int toolVersion,
+      String argsJson,
+      ToolRiskAssessment risk,
+      Runnable check,
+      String specSha256) {
+    String digest = specSha256 == null ? "" : specSha256.strip();
+    var existing = latestReusable(runId, nodeId, toolName, toolVersion, argsJson, digest);
     if (existing != null) return decision(existing);
     String id = UUID.randomUUID().toString();
     Instant now = Instant.now();
@@ -84,7 +103,8 @@ public class ToolApprovalService {
             risk.level().name(),
             limited(risk.reason(), 500),
             now.toString(),
-            now.plusSeconds(waitSeconds).toString());
+            now.plusSeconds(waitSeconds).toString(),
+            digest.isEmpty() ? null : digest);
     approvals.save(row);
     boolean waiting = plans.waitForToolApproval(runId, nodeId.toString(), agentId);
     evidence.event(
@@ -170,7 +190,7 @@ public class ToolApprovalService {
           case REJECT -> ToolApprovalStatus.REJECTED;
         };
     int updated =
-        approvals.decideIfPending(
+        approvals.decideIfPendingWithDigest(
             row.getId(),
             runId,
             ToolApprovalStatus.PENDING,
@@ -178,9 +198,24 @@ public class ToolApprovalService {
             action.name(),
             action == ToolApprovalAction.APPROVE_WITH_EDITED_ARGS ? editedArgsJson : null,
             reason,
-            Instant.now().toString());
+            Instant.now().toString(),
+            // 摘要与实际生效参数在同一次条件更新中写入：普通批准取原参，改参批准取编辑后的参数。
+            finalArgsSha256(
+                action == ToolApprovalAction.APPROVE_WITH_EDITED_ARGS
+                    ? editedArgsJson
+                    : row.getOriginalArgsJson()));
     if (updated != 1) throw new IllegalStateException("审批单已经处理或已过期，不能重复决策。");
     return find(runId, row.getId());
+  }
+
+  /** 生效参数摘要：按规范化 JSON（键排序、数组保序、拒重复键）计算。 */
+  private String finalArgsSha256(String argsJson) {
+    if (argsJson == null || argsJson.isBlank()) return null;
+    try {
+      return dev.workbench.framework.tool.CanonicalJson.digest(json, argsJson);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("参数不是有效 JSON，无法记录生效参数摘要。", e);
+    }
   }
 
   /**
@@ -214,16 +249,33 @@ public class ToolApprovalService {
         .orElseThrow(() -> new IllegalArgumentException("审批单不存在。"));
   }
 
+  /**
+   * 复用历史批准单。
+   *
+   * <p>V2 请求（携带规格摘要）必须逐字匹配运行、节点、工具名、版本、规格摘要与原参数；
+   * 摘要为空的历史批准单一律不复用，宁可重新审批也不让工具升级后的旧授权继续生效。
+   */
   private ToolApprovalRequestEntity latestReusable(
-      String runId, UUID nodeId, String toolName, String argsJson) {
+      String runId,
+      UUID nodeId,
+      String toolName,
+      int toolVersion,
+      String argsJson,
+      String specSha256) {
     return approvals.findByRunIdOrderByRequestedAtDesc(runId).stream()
         .filter(
             row ->
                 java.util.Objects.equals(nodeId.toString(), row.getNodeId())
                     && toolName.equals(row.getToolName())
+                    && row.getToolVersion() == toolVersion
                     && java.util.Objects.equals(argsJson, row.getOriginalArgsJson())
                     && row.getStatus() != ToolApprovalStatus.EXPIRED
                     && row.getStatus() != ToolApprovalStatus.PENDING)
+        .filter(
+            row ->
+                specSha256 == null || specSha256.isBlank()
+                    ? true
+                    : specSha256.equals(row.getToolSpecSha256()))
         .findFirst()
         .orElse(null);
   }
@@ -258,7 +310,9 @@ public class ToolApprovalService {
         row.getDecisionReason(),
         row.getRequestedAt(),
         row.getDecidedAt(),
-        row.getExpiresAt());
+        row.getExpiresAt(),
+        row.getToolSpecSha256(),
+        row.getFinalArgsSha256());
   }
 
   private static String limited(String text, int max) {
@@ -286,5 +340,7 @@ public class ToolApprovalService {
       String decisionReason,
       String requestedAt,
       String decidedAt,
-      String expiresAt) {}
+      String expiresAt,
+      String toolSpecSha256,
+      String finalArgsSha256) {}
 }

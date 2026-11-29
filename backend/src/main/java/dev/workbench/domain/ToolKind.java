@@ -14,6 +14,8 @@ public enum ToolKind {
   KNOWLEDGE_SEARCH("检索知识库"),
   /** 回读本次运行被 L1 卸载的上下文产物原文。 */
   CONTEXT_ARTIFACT_READ("回读上下文产物"),
+  /** 用户声明的 L2 受控 HTTP 工具；目标 origin 在发布时冻结，发送前固定套接字地址。 */
+  PRIVATE_HTTP("受控 HTTP 工具"),
   /** 外部 MCP 工具；名称由适配层使用命名空间暴露，执行仍经过 Tool Gateway。 */
   MCP("MCP 外部工具");
 

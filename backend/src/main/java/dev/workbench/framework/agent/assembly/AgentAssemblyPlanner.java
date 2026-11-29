@@ -108,14 +108,42 @@ public class AgentAssemblyPlanner {
       }
     }
     var components = definitions.privateComponents(ref);
+    var privateKinds = new java.util.ArrayList<ToolKind>();
     for (var tool : components.tools()) {
-      ToolKind kind =
-          "SEARCH".equals(tool.executorKind())
-              ? ToolKind.WORKSPACE_SEARCH
-              : ToolKind.WORKSPACE_READ;
-      if (!authorized.contains(kind))
-        throw new IllegalArgumentException("私有工具「" + tool.name() + "」超出当前节点或权限类别允许的只读能力。");
-      versions.putIfAbsent(kind, ToolContracts.versionFor(kind, readFileCount));
+      var spec = tool.spec();
+      var admission = dev.workbench.framework.tool.PrivateToolSpec.decide(role, spec);
+      if (!admission.allowed())
+        throw new IllegalArgumentException(
+            "私有工具「" + tool.name() + "」超出当前节点或权限类别允许的能力：" + admission.reason());
+      ToolKind kind = spec.kind();
+      privateKinds.add(kind);
+      if (kind == ToolKind.WORKSPACE_WRITE) {
+        if (!authorized.contains(kind) || !writeEnabled)
+          throw new IllegalArgumentException("私有工具「" + tool.name() + "」需要显式写入授权。");
+        versions.putIfAbsent(kind, ToolContracts.versionFor(kind, writeFileCount));
+      } else if (kind == ToolKind.PRIVATE_HTTP) {
+        // 受控 HTTP 不触达工作区，角色准入完全由工具契约裁定；但仍要求节点有工作区范围。
+        if (!hasWorkspace)
+          throw new IllegalArgumentException("受控 HTTP 工具「" + tool.name() + "」需要工作区节点范围。");
+        versions.putIfAbsent(kind, ToolContracts.versionFor(kind, 0));
+      } else {
+        if (!authorized.contains(kind))
+          throw new IllegalArgumentException("私有工具「" + tool.name() + "」超出当前节点或权限类别允许的只读能力。");
+        versions.putIfAbsent(kind, ToolContracts.versionFor(kind, readFileCount));
+      }
+    }
+    // 内置授予按定义声明计算：v2 用显式白名单（空即 0 项），v1 私有 Agent 只有私有工具，内置 Agent 用全部版本键。
+    List<ToolKind> builtinTools;
+    if (definitions.explicitCapabilities(ref)) {
+      builtinTools =
+          definition.tools().stream()
+              .filter(authorized::contains)
+              .distinct()
+              .toList();
+    } else if (definitions.isPrivate(ref)) {
+      builtinTools = List.of();
+    } else {
+      builtinTools = List.copyOf(versions.keySet());
     }
     List<SkillDefinition> builtInSkills =
         definitions.isPrivate(ref) ? List.of() : skills.resolve(definition.skills());
@@ -126,7 +154,9 @@ public class AgentAssemblyPlanner {
         fingerprint,
         components.skills(),
         components.tools(),
-        definitions.fixedModelMode(ref).orElse(null));
+        definitions.fixedModelMode(ref).orElse(null),
+        builtinTools,
+        definitions.mcpToolRefs(ref));
   }
 
   /** 技能指导与工具契约是装配计划，不表示已注册、已调用或执行成功。 */
@@ -137,12 +167,16 @@ public class AgentAssemblyPlanner {
       String definitionSha256,
       List<PrivateAgentDefinitionSource.PinnedSkill> privateSkills,
       List<PrivateAgentDefinitionSource.PinnedTool> privateTools,
-      dev.workbench.domain.ModelMode modelOverride) {
+      dev.workbench.domain.ModelMode modelOverride,
+      List<ToolKind> builtinTools,
+      List<PrivateAgentDefinitionSource.McpToolRefSpec> mcpTools) {
     public Assembly {
       skills = List.copyOf(skills);
       toolVersions = Map.copyOf(toolVersions);
       privateSkills = privateSkills == null ? List.of() : List.copyOf(privateSkills);
       privateTools = privateTools == null ? List.of() : List.copyOf(privateTools);
+      builtinTools = builtinTools == null ? List.of() : List.copyOf(builtinTools);
+      mcpTools = mcpTools == null ? null : List.copyOf(mcpTools);
     }
 
     /** 兼容旧装配构造。 */
@@ -151,7 +185,37 @@ public class AgentAssemblyPlanner {
         List<SkillDefinition> skills,
         Map<ToolKind, Integer> toolVersions,
         String definitionSha256) {
-      this(definition, skills, toolVersions, definitionSha256, List.of(), List.of(), null);
+      this(
+          definition,
+          skills,
+          toolVersions,
+          definitionSha256,
+          List.of(),
+          List.of(),
+          null,
+          List.of(),
+          null);
+    }
+
+    /** 兼容只有私有组件快照的装配构造。 */
+    public Assembly(
+        AgentDefinition definition,
+        List<SkillDefinition> skills,
+        Map<ToolKind, Integer> toolVersions,
+        String definitionSha256,
+        List<PrivateAgentDefinitionSource.PinnedSkill> privateSkills,
+        List<PrivateAgentDefinitionSource.PinnedTool> privateTools,
+        dev.workbench.domain.ModelMode modelOverride) {
+      this(
+          definition,
+          skills,
+          toolVersions,
+          definitionSha256,
+          privateSkills,
+          privateTools,
+          modelOverride,
+          List.of(),
+          null);
     }
   }
 }

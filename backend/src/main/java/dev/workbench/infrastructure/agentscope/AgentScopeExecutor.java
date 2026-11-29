@@ -261,10 +261,34 @@ public class AgentScopeExecutor implements AgentExecutor {
             scopedWrites,
             request.locale(),
             request.context().runId());
-    Toolkit toolkit =
-        assembly.privateTools().isEmpty()
-            ? tools.assemble(assembly.toolVersions(), toolContext)
-            : tools.assemblePrivate(assembly.privateTools(), toolContext);
+    // 统一混合装配：内置、私有文件/写入/HTTP 与 MCP 子集同存于一个 Toolkit，不再二选一。
+    var grants = new java.util.ArrayList<dev.workbench.framework.tool.EffectiveToolGrant>();
+    for (var kind : assembly.builtinTools()) {
+      boolean writes = kind == dev.workbench.domain.ToolKind.WORKSPACE_WRITE;
+      int files = writes ? scopedWrites.size() : scopedFiles.size();
+      grants.add(
+          new dev.workbench.framework.tool.EffectiveToolGrant(
+              kind.name(),
+              kind,
+              dev.workbench.framework.tool.EffectiveToolGrant.SOURCE_BUILTIN,
+              "builtin:" + kind.name(),
+              dev.workbench.framework.tool.ToolContracts.versionFor(kind, files),
+              "",
+              dev.workbench.framework.tool.ToolContracts.effectFor(kind),
+              dev.workbench.framework.tool.ToolRiskLevel.LOW,
+              writes ? scopedWrites : scopedFiles,
+              List.of()));
+    }
+    var privateResolution =
+        dev.workbench.framework.tool.PrivateToolGrants.resolve(
+            role,
+            assembly.privateTools().stream()
+                .map(dev.workbench.framework.agent.definition.PrivateAgentDefinitionSource.PinnedTool::spec)
+                .toList(),
+            scopedFiles,
+            scopedWrites);
+    grants.addAll(privateResolution.granted());
+    var toolkit = tools.assembleGrants(grants, toolContext);
     var mcpProvider = mcpProviders == null ? null : mcpProviders.getIfAvailable();
     var mcpManager = mcpClients == null ? null : mcpClients.getIfAvailable();
     // 只有真正注册了外部工具的节点才在装配记录中暴露 ToolKind.MCP，否则运行时 beforeTool 会误判越权。
@@ -272,7 +296,8 @@ public class AgentScopeExecutor implements AgentExecutor {
     // 逐工具如实记录准入结论：被拒绝的、同名跳过的、真正注册的都要进装配快照，供玻璃盒逐项透视。
     var mcpToolDecisions = new java.util.ArrayList<AgentAssemblySnapshot.McpToolDecision>();
     if (mcpProvider != null && mcpManager != null && request.context().runId() != null) {
-      for (var binding : mcpProvider.bindingsForRun(request.context().runId())) {
+      for (var binding :
+          mcpProvider.bindingsForRun(request.context().runId(), assembly.mcpTools())) {
         String name = binding.exposedName();
         // 外部工具按节点角色收口：评审角色禁用，分析角色剥离高风险写工具。
         var admission =

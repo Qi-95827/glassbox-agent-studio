@@ -463,6 +463,16 @@ final class ControlledAgentRuntime implements AgentRuntime {
   @Override
   public ToolApprovalDecision approvalDecision(
       String toolName, int version, String argsJson, ToolRiskAssessment risk) {
+    return approvalDecision(toolName, version, argsJson, risk, "");
+  }
+
+  @Override
+  public ToolApprovalDecision approvalDecision(
+      String toolName,
+      int version,
+      String argsJson,
+      ToolRiskAssessment risk,
+      String specSha256) {
     if (approvals == null || hitlNodeId == null)
       return ToolApprovalDecision.reject("当前运行没有可用的动态审批通道，高危工具不会自动执行。");
     java.util.UUID node;
@@ -474,8 +484,12 @@ final class ControlledAgentRuntime implements AgentRuntime {
     // 审批等待不属于运行执行时间：等待期间不推进 elapsed，避免人工审批触发 TIME_LIMIT。
     control.beginApprovalWait();
     try {
+      // 没有规格摘要的既有工具沿用旧入口，保证历史桩与旧调用路径不用同步改造。
+      if (specSha256 == null || specSha256.isBlank())
+        return approvals.await(
+            runId, node, agentId, toolName, version, argsJson, risk, control::check);
       return approvals.await(
-          runId, node, agentId, toolName, version, argsJson, risk, control::check);
+          runId, node, agentId, toolName, version, argsJson, risk, control::check, specSha256);
     } finally {
       control.endApprovalWait();
     }

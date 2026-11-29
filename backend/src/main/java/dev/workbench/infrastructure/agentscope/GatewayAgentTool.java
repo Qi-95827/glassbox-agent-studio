@@ -19,22 +19,35 @@ final class GatewayAgentTool<T> extends ToolBase {
   private final ToolSpecification<T> spec;
   private final AgentToolContext context;
   private final ToolGateway gateway;
+  private final EffectiveToolGrant grant;
 
   GatewayAgentTool(
       ToolKind kind, int version, ToolSpecification<T> spec, AgentToolContext context) {
+    this(kind, version, spec, context, null);
+  }
+
+  GatewayAgentTool(
+      ToolKind kind,
+      int version,
+      ToolSpecification<T> spec,
+      AgentToolContext context,
+      EffectiveToolGrant grant) {
     super(
         ToolBase.builder()
             .name(spec.name())
             .description(spec.description())
             .inputSchema(inputSchema(spec))
             .concurrencySafe(false)
-            .readOnly(ToolContracts.effectFor(kind) == ToolEffect.READ_ONLY));
+            .readOnly(
+                (grant == null ? ToolContracts.effectFor(kind) : grant.effect())
+                    == ToolEffect.READ_ONLY));
     this.kind = kind;
     this.version = version;
-    this.effect = ToolContracts.effectFor(kind);
+    this.effect = grant == null ? ToolContracts.effectFor(kind) : grant.effect();
     this.spec = spec;
     this.context = context;
     this.gateway = new ToolGateway(context.json(), context.runtime(), context.failure());
+    this.grant = grant;
   }
 
   @Override
@@ -126,7 +139,9 @@ final class GatewayAgentTool<T> extends ToolBase {
         editedValidate,
         editedAction,
         targetPaths(effect, input),
-        () -> spec.action().execute(bound, context.runtime()::check));
+        () -> spec.action().execute(bound, context.runtime()::check),
+        grant == null ? ToolRiskLevel.LOW : grant.minimumRiskLevel(),
+        grant == null ? "" : grant.specSha256());
   }
 
   /**

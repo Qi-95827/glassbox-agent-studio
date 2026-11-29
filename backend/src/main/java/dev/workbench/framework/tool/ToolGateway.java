@@ -256,6 +256,51 @@ public final class ToolGateway {
       java.util.function.Function<String, T> editedAction,
       java.util.List<String> targetPaths,
       Callable<T> action) {
+    return execute(
+        kind,
+        toolName,
+        toolVersion,
+        fingerprint,
+        argsJson,
+        effect,
+        start,
+        summary,
+        scopeValidate,
+        validate,
+        resourceVersion,
+        editedValidate,
+        editedAction,
+        targetPaths,
+        action,
+        ToolRiskLevel.LOW,
+        "");
+  }
+
+  /**
+   * 携带工具来源契约的完整入口。
+   *
+   * <p>{@code minimumRiskLevel} 来自服务端解析出的 {@link EffectiveToolGrant}：最终风险取
+   * {@code max(策略风险, 契约风险)}，因此私有写入无法靠声明降级；{@code specSha256} 供 Gate 5.5 审批复用
+   * 逐字比对工具规格，工具升级或改配后旧批准单立即失效。
+   */
+  public <T> String execute(
+      ToolKind kind,
+      String toolName,
+      int toolVersion,
+      String fingerprint,
+      String argsJson,
+      ToolEffect effect,
+      String start,
+      Function<T, String> summary,
+      Runnable scopeValidate,
+      Runnable validate,
+      Function<T, String> resourceVersion,
+      java.util.function.Consumer<String> editedValidate,
+      java.util.function.Function<String, T> editedAction,
+      java.util.List<String> targetPaths,
+      Callable<T> action,
+      ToolRiskLevel minimumRiskLevel,
+      String specSha256) {
     if (toolVersion < 1) throw new IllegalArgumentException("工具版本无效。");
     synchronized (runtime) {
       // 同一轮中的后续工具也不能越过此前的受控停止或结果未知状态。
@@ -349,11 +394,15 @@ public final class ToolGateway {
           }
         }
         ToolRiskAssessment risk =
-            riskPolicy.assess(new ToolRiskContext(toolName, effect, argsJson, targetPaths));
+            riskPolicy.assess(
+                new ToolRiskContext(
+                    toolName, effect, argsJson, targetPaths, minimumRiskLevel, specSha256));
         addCheck(toolName, checks, new GatewayCheck("RISK_ASSESSMENT", "风险分级", risk.level().name(), risk.reason()));
         ToolApprovalDecision approval =
             risk.requiresApproval()
-                ? runtime.approvalDecision(toolName, toolVersion, argsJson, risk)
+                ? (specSha256 == null || specSha256.isBlank()
+                    ? runtime.approvalDecision(toolName, toolVersion, argsJson, risk)
+                    : runtime.approvalDecision(toolName, toolVersion, argsJson, risk, specSha256))
                 : ToolApprovalDecision.approve();
         addCheck(toolName, checks, 
             new GatewayCheck(

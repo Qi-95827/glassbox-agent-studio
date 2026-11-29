@@ -96,10 +96,13 @@ public record WorkflowTemplate(
       if (hasWorkspace())
         return tool == ToolKind.WORKSPACE_READ
             || tool == ToolKind.WORKSPACE_SEARCH
-            || (allowsWrite() && tool == ToolKind.WORKSPACE_WRITE);
+            || (allowsWrite() && tool == ToolKind.WORKSPACE_WRITE)
+            // 受控 HTTP 工具不读写工作区，任何带工作区的模板都允许声明；角色准入另行收口。
+            || tool == ToolKind.PRIVATE_HTTP;
       return tool == ToolKind.SIMULATED_INSPECTION
           || tool == ToolKind.WORKSPACE_READ
-          || tool == ToolKind.WORKSPACE_SEARCH;
+          || tool == ToolKind.WORKSPACE_SEARCH
+          || tool == ToolKind.PRIVATE_HTTP;
     }
 
     /**

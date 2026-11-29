@@ -3,6 +3,7 @@ package dev.workbench.privateagent;
 import static dev.workbench.privateagent.PrivateComponentSupport.blankToNull;
 import static dev.workbench.privateagent.PrivateComponentSupport.optional;
 import static dev.workbench.privateagent.PrivateComponentSupport.privateToolName;
+import static dev.workbench.privateagent.PrivateComponentSupport.readList;
 import static dev.workbench.privateagent.PrivateComponentSupport.readRefs;
 import static dev.workbench.privateagent.PrivateComponentSupport.requireEditable;
 import static dev.workbench.privateagent.PrivateComponentSupport.sha256;
@@ -11,9 +12,11 @@ import static dev.workbench.privateagent.PrivateComponentSupport.write;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.workbench.domain.AgentRole;
 import dev.workbench.domain.ExecutionScopeResolver;
 import dev.workbench.domain.WorkbenchIds;
 import dev.workbench.domain.WorkbenchTime;
+import dev.workbench.framework.tool.PrivateToolSpec;
 import dev.workbench.persistence.entity.PrivateAgentEntity;
 import dev.workbench.persistence.entity.PrivateAgentVersionEntity;
 import dev.workbench.persistence.repository.PrivateAgentRepository;
@@ -26,8 +29,10 @@ import dev.workbench.privateagent.PrivateComponentModels.Draft;
 import dev.workbench.privateagent.PrivateComponentModels.PinnedSkill;
 import dev.workbench.privateagent.PrivateComponentModels.PinnedTool;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.springframework.dao.EmptyResultDataAccessException;
@@ -37,7 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 私有 Agent 的草稿、发布版本、归档与装配快照。 */
 @Service
 public class PrivateAgentService {
-  private static final Set<String> AGENT_ROLES = Set.of("ANALYST", "REVIEWER");
+  private static final Set<String> AGENT_ROLES = Set.of("ANALYST", "CODER", "REVIEWER");
 
   private final PrivateAgentRepository agents;
   private final PrivateAgentVersionRepository agentVersions;
@@ -111,33 +116,47 @@ public class PrivateAgentService {
     var pinnedTools = new ArrayList<PinnedTool>();
     for (ComponentRef ref : readRefs(json, row.getToolRefsJson())) {
       var version = tools.resolveVersion(ref);
+      var spec = tools.specOf(version);
+      // 发布阶段按当前角色的准入规则二次复核：保存后被改配的工具不会带着旧声明进入装配。
+      var admission =
+          dev.workbench.framework.tool.PrivateToolSpec.decide(
+              dev.workbench.domain.AgentRole.valueOf(row.getPermissionRole()), spec);
+      if (!admission.allowed())
+        throw new IllegalArgumentException("工具「" + version.getName() + "」不符合当前权限类别：" + admission.reason());
       pinnedTools.add(
           new PinnedTool(
               version.getToolId(),
               version.getVersion(),
               version.getName(),
-              version.getExecutorKind(),
-              privateToolName(version.getToolId(), version.getExecutorKind()),
-              PrivateComponentSupport.readList(json, version.getFileExtensionsJson()),
-              version.getSpecSha256()));
+              spec.executorKind(),
+              privateToolName(version.getToolId(), spec.executorKind()),
+              readList(json, version.getFileExtensionsJson()),
+              spec.specSha256(),
+              spec.specProtocol(),
+              spec.riskLevel(),
+              spec.configJson(),
+              spec.secretVersion()));
     }
     String components = write(json, java.util.Map.of("skills", pinnedSkills, "tools", pinnedTools));
     int version = row.getCurrentVersion() + 1;
     String now = WorkbenchTime.now();
+    String protocol = isV2(row) ? SPEC_PROTOCOL_V2 : SPEC_PROTOCOL_V1;
     String specSha =
-        sha256(
-            String.join(
-                "\n",
-                "private-agent-v1",
-                row.getName(),
-                row.getDescription(),
-                row.getResponsibility(),
-                Objects.toString(row.getOutputRequirements(), ""),
-                row.getPermissionRole(),
-                Boolean.toString(row.isRecommendable()),
-                row.getModelMode(),
-                row.getModelStrategy(),
-                components));
+        SPEC_PROTOCOL_V2.equals(protocol)
+            ? agentSpecV2(row, components)
+            : sha256(
+                String.join(
+                    "\n",
+                    "private-agent-v1",
+                    row.getName(),
+                    row.getDescription(),
+                    row.getResponsibility(),
+                    Objects.toString(row.getOutputRequirements(), ""),
+                    row.getPermissionRole(),
+                    Boolean.toString(row.isRecommendable()),
+                    row.getModelMode(),
+                    row.getModelStrategy(),
+                    components));
     agentVersions.saveAndFlush(
         new PrivateAgentVersionEntity(
             row.getId(),
@@ -152,11 +171,44 @@ public class PrivateAgentService {
             row.getModelStrategy(),
             components,
             specSha,
-            now));
+            now,
+            protocol,
+            row.getBuiltinToolsJson(),
+            row.getMcpToolRefsJson(),
+            row.getDefaultBudgetJson(),
+            row.getPromptSectionsJson()));
     row.setCurrentVersion(version);
     row.setStatus("PUBLISHED");
     row.setUpdatedAt(now);
     return agentView(agents.saveAndFlush(row));
+  }
+
+  static final String SPEC_PROTOCOL_V1 = "private-agent-v1";
+  static final String SPEC_PROTOCOL_V2 = "private-agent-v2";
+
+  private boolean isV2(PrivateAgentEntity row) {
+    return SPEC_PROTOCOL_V2.equals(row.getSpecProtocol());
+  }
+
+  /** v2 摘要覆盖显式能力清单：内置白名单、MCP 子集、默认预算与结构化 Prompt 都参与摘要。 */
+  private String agentSpecV2(PrivateAgentEntity row, String components) {
+    return sha256(
+        String.join(
+            "\n",
+            SPEC_PROTOCOL_V2,
+            row.getName(),
+            row.getDescription(),
+            row.getResponsibility(),
+            Objects.toString(row.getOutputRequirements(), ""),
+            row.getPermissionRole(),
+            Boolean.toString(row.isRecommendable()),
+            row.getModelMode(),
+            row.getModelStrategy(),
+            components,
+            Objects.toString(row.getBuiltinToolsJson(), "[]"),
+            Objects.toString(row.getMcpToolRefsJson(), "[]"),
+            Objects.toString(row.getDefaultBudgetJson(), ""),
+            Objects.toString(row.getPromptSectionsJson(), "")));
   }
 
   @Transactional
@@ -210,7 +262,12 @@ public class PrivateAgentService {
         row.getArchivedAt(),
         row.getUpdatedAt(),
         definitionRef,
-        specSha);
+        specSha,
+        row.getSpecProtocol(),
+        readList(json, row.getBuiltinToolsJson()),
+        mcpRefs(row),
+        budget(row),
+        sections(row));
   }
 
   private AgentVersionView agentVersionView(PrivateAgentVersionEntity row) {
@@ -235,9 +292,77 @@ public class PrivateAgentService {
           skills,
           tools,
           row.getSpecSha256(),
-          row.getCreatedAt());
+          row.getCreatedAt(),
+          row.getSpecProtocol(),
+          readList(json, row.getBuiltinToolsJson()),
+          mcpRefs(row),
+          budget(row),
+          sections(row));
     } catch (JsonProcessingException e) {
       throw new IllegalStateException("已发布 Agent 组件快照无法读取。", e);
+    }
+  }
+
+  /** v2 JSON 列的读取都收敛在这里：非法内容直接拒绝，绝不静默回退成空清单。 */
+  private List<PrivateComponentModels.McpToolRef> mcpRefs(PrivateAgentEntity row) {
+    return mcpRefs(row.getMcpToolRefsJson());
+  }
+
+  private List<PrivateComponentModels.McpToolRef> mcpRefs(PrivateAgentVersionEntity row) {
+    return mcpRefs(row.getMcpToolRefsJson());
+  }
+
+  private List<PrivateComponentModels.McpToolRef> mcpRefs(String value) {
+    if (value == null || value.isBlank() || "[]".equals(value.strip())) return List.of();
+    try {
+      return json.readValue(
+          value,
+          json.getTypeFactory()
+              .constructCollectionType(List.class, PrivateComponentModels.McpToolRef.class));
+    } catch (JsonProcessingException e) {
+      throw new IllegalStateException("私有 Agent 的 MCP 工具引用无法读取。", e);
+    }
+  }
+
+  private PrivateComponentModels.BudgetSpec budget(PrivateAgentEntity row) {
+    return budget(row.getDefaultBudgetJson());
+  }
+
+  private PrivateComponentModels.BudgetSpec budget(PrivateAgentVersionEntity row) {
+    return budget(row.getDefaultBudgetJson());
+  }
+
+  private PrivateComponentModels.BudgetSpec budget(String value) {
+    if (value == null || value.isBlank()) return null;
+    try {
+      return json.readValue(value, PrivateComponentModels.BudgetSpec.class);
+    } catch (JsonProcessingException e) {
+      throw new IllegalStateException("私有 Agent 的默认预算无法读取。", e);
+    }
+  }
+
+  private Map<String, String> sections(PrivateAgentEntity row) {
+    return sections(row.getPromptSectionsJson());
+  }
+
+  private Map<String, String> sections(PrivateAgentVersionEntity row) {
+    return sections(row.getPromptSectionsJson());
+  }
+
+  private Map<String, String> sections(String value) {
+    if (value == null || value.isBlank()) return Map.of();
+    try {
+      var node = json.readTree(value);
+      if (!node.isObject()) return Map.of();
+      var result = new LinkedHashMap<String, String>();
+      var fields = node.fields();
+      while (fields.hasNext()) {
+        var entry = fields.next();
+        if (entry.getValue().isTextual()) result.put(entry.getKey(), entry.getValue().asText(""));
+      }
+      return Map.copyOf(result);
+    } catch (JsonProcessingException e) {
+      throw new IllegalStateException("私有 Agent 的结构化 Prompt 无法读取。", e);
     }
   }
 
@@ -258,6 +383,24 @@ public class PrivateAgentService {
             : request.modelStrategy().strip().toUpperCase(Locale.ROOT));
     row.setSkillRefsJson(write(json, request.skills() == null ? List.of() : request.skills()));
     row.setToolRefsJson(write(json, request.tools() == null ? List.of() : request.tools()));
+    boolean v2 =
+        "private-agent-v2".equals(
+                request.specProtocol() == null ? "" : request.specProtocol().strip())
+            || request.builtinTools() != null
+            || request.mcpTools() != null
+            || request.defaultBudget() != null
+            || request.promptSections() != null;
+    row.setSpecProtocol(v2 ? SPEC_PROTOCOL_V2 : SPEC_PROTOCOL_V1);
+    row.setBuiltinToolsJson(
+        v2 ? write(json, request.builtinTools() == null ? List.of() : request.builtinTools()) : "[]");
+    row.setMcpToolRefsJson(
+        v2 ? write(json, request.mcpTools() == null ? List.of() : request.mcpTools()) : "[]");
+    row.setDefaultBudgetJson(
+        v2 && request.defaultBudget() != null ? write(json, request.defaultBudget()) : null);
+    row.setPromptSectionsJson(
+        v2 && request.promptSections() != null && !request.promptSections().isEmpty()
+            ? write(json, request.promptSections())
+            : null);
     row.setDraftSha256(
         sha256(
             String.join(
@@ -268,7 +411,12 @@ public class PrivateAgentService {
                 Objects.toString(row.getOutputRequirements(), ""),
                 row.getPermissionRole(),
                 row.getSkillRefsJson(),
-                row.getToolRefsJson())));
+                row.getToolRefsJson(),
+                row.getSpecProtocol(),
+                row.getBuiltinToolsJson(),
+                row.getMcpToolRefsJson(),
+                Objects.toString(row.getDefaultBudgetJson(), ""),
+                Objects.toString(row.getPromptSectionsJson(), ""))));
     row.setUpdatedAt(WorkbenchTime.now());
   }
 
@@ -279,11 +427,8 @@ public class PrivateAgentService {
     text(request.responsibility(), 20000, "职责");
     optional(request.outputRequirements(), 2000, "输出要求");
     if (!AGENT_ROLES.contains(request.permissionRole()))
-      throw new IllegalArgumentException("首批私有 Agent 只允许分析或审查权限类别。");
-    if (request.tools() != null
-        && !request.tools().isEmpty()
-        && "REVIEWER".equals(request.permissionRole()))
-      throw new IllegalArgumentException("审查权限类别不能声明工作区只读工具。");
+      throw new IllegalArgumentException("私有 Agent 只允许分析、开发或审查权限类别。");
+    validateToolAdmission(request);
     String strategy =
         request.modelStrategy() == null || request.modelStrategy().isBlank()
             ? "INHERIT_TASK"
@@ -295,6 +440,55 @@ public class PrivateAgentService {
       if (!List.of("mock", "deepseek").contains(mode))
         throw new IllegalArgumentException("指定模型时必须选择服务器已配置的 mock 或 deepseek。");
     }
+    validateBuiltinTools(request);
+    validateBudget(request);
+  }
+
+  /** 角色与工具的不变量：REVIEWER 无工具；ANALYST 无写入且 HTTP 只允许低风险 GET。 */
+  private void validateToolAdmission(AgentRequest request) {
+    var role = AgentRole.valueOf(request.permissionRole());
+    if (request.tools() != null && !request.tools().isEmpty()) {
+      if (role == AgentRole.REVIEWER)
+        throw new IllegalArgumentException("审查权限类别不能声明任何私有工具。");
+      for (ComponentRef ref : request.tools()) {
+        var version = tools.resolveVersion(ref);
+        var spec = tools.specOf(version);
+        var admission = PrivateToolSpec.decide(role, spec);
+        if (!admission.allowed())
+          throw new IllegalArgumentException(
+              "工具「" + version.getName() + "」不符合当前权限类别：" + admission.reason());
+      }
+    }
+  }
+
+  /** v2 内置工具白名单：只允许已知受控内置工具名，且 WRITE 只能由 CODER 声明。 */
+  private void validateBuiltinTools(AgentRequest request) {
+    if (request.builtinTools() == null) return;
+    var allowed =
+        Set.of(
+            "WORKSPACE_READ",
+            "WORKSPACE_SEARCH",
+            "WORKSPACE_WRITE",
+            "SIMULATED_INSPECTION",
+            "KNOWLEDGE_SEARCH",
+            "CONTEXT_ARTIFACT_READ");
+    for (String tool : request.builtinTools()) {
+      String name = tool == null ? "" : tool.strip().toUpperCase(Locale.ROOT);
+      if (!allowed.contains(name))
+        throw new IllegalArgumentException("内置工具白名单包含未知工具：" + tool);
+      if ("WORKSPACE_WRITE".equals(name) && !"CODER".equals(request.permissionRole()))
+        throw new IllegalArgumentException("只有开发权限类别可以声明受控写入内置工具。");
+    }
+  }
+
+  private void validateBudget(AgentRequest request) {
+    var budget = request.defaultBudget();
+    if (budget == null) return;
+    if (budget.maxModelCalls() != null
+        && (budget.maxModelCalls() < 1 || budget.maxModelCalls() > 20))
+      throw new IllegalArgumentException("默认模型调用次数必须在 1 到 20 之间。");
+    if (budget.maxToolCalls() != null && (budget.maxToolCalls() < 0 || budget.maxToolCalls() > 20))
+      throw new IllegalArgumentException("默认工具调用次数必须在 0 到 20 之间。");
   }
 
   private PrivateAgentEntity ownAgent(String id) {

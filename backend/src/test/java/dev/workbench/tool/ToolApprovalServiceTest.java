@@ -62,7 +62,7 @@ class ToolApprovalServiceTest {
     var row = pending(runId, UUID.randomUUID().toString(), "mcp::server::write", "{}");
     when(approvals.findByIdAndRunId(row.getId(), runId)).thenReturn(Optional.of(row));
     // 决策走条件更新：模拟数据库只对 PENDING 成功改写。
-    when(approvals.decideIfPending(
+    when(approvals.decideIfPendingWithDigest(
             eq(row.getId()),
             eq(runId),
             eq(ToolApprovalStatus.PENDING),
@@ -70,7 +70,8 @@ class ToolApprovalServiceTest {
             anyString(),
             any(),
             anyString(),
-            anyString()))
+            anyString(),
+            any()))
         .thenAnswer(
             invocation -> {
               row.decide(
@@ -89,7 +90,7 @@ class ToolApprovalServiceTest {
     assertEquals("REJECTED", decided.status());
     assertEquals("不要访问外部系统", decided.decisionReason());
     verify(approvals)
-        .decideIfPending(
+        .decideIfPendingWithDigest(
             eq(row.getId()),
             eq(runId),
             eq(ToolApprovalStatus.PENDING),
@@ -97,7 +98,8 @@ class ToolApprovalServiceTest {
             eq(ToolApprovalAction.REJECT.name()),
             isNull(),
             eq("不要访问外部系统"),
-            anyString());
+            anyString(),
+            any());
   }
 
   @Test
@@ -107,8 +109,8 @@ class ToolApprovalServiceTest {
         pending(runId, UUID.randomUUID().toString(), "WORKSPACE_WRITE", "{\"path\":\"a.txt\"}");
     when(approvals.findByIdAndRunId(row.getId(), runId)).thenReturn(Optional.of(row));
     // 条件更新影响 0 行：说明已被其它线程或超时路径处理。
-    when(approvals.decideIfPending(
-            any(), any(), any(), any(), anyString(), any(), anyString(), anyString()))
+    when(approvals.decideIfPendingWithDigest(
+            any(), any(), any(), any(), anyString(), any(), anyString(), anyString(), any()))
         .thenReturn(0);
 
     var error =

@@ -129,6 +129,7 @@ class McpToolAdmissionAssemblyTest {
     var toolRegistry = mock(AgentToolRegistry.class);
     when(toolRegistry.assemble(any(), any())).thenReturn(new io.agentscope.core.tool.Toolkit());
     when(toolRegistry.assemblePrivate(any(), any())).thenReturn(new io.agentscope.core.tool.Toolkit());
+    when(toolRegistry.assembleGrants(any(), any())).thenReturn(new io.agentscope.core.tool.Toolkit());
     var executor =
         new AgentScopeExecutor(
             json,

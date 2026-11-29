@@ -57,6 +57,17 @@ public class AgentDefinitionCatalog {
     return isPrivate(ref) ? requirePrivate().fixedModelMode(ref) : Optional.empty();
   }
 
+  /** v2 显式能力清单判别；内置定义恒为 false。 */
+  public boolean explicitCapabilities(AgentDefinitionRef ref) {
+    return isPrivate(ref) && requirePrivate().explicitCapabilities(ref);
+  }
+
+  /** v2 固定的 MCP 子集；v1 与内置定义返回 null（沿用「全部启用」语义）。 */
+  public java.util.List<PrivateAgentDefinitionSource.McpToolRefSpec> mcpToolRefs(
+      AgentDefinitionRef ref) {
+    return isPrivate(ref) ? requirePrivate().mcpToolRefs(ref) : null;
+  }
+
   private PrivateAgentDefinitionSource requirePrivate() {
     if (privateAgents == null) throw new IllegalArgumentException("当前目录没有加载私有 Agent 定义。");
     return privateAgents;

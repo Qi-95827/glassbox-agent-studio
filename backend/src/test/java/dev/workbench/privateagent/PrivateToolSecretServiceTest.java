@@ -1,0 +1,154 @@
+package dev.workbench.privateagent;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.workbench.framework.secret.SecretCipher;
+import dev.workbench.persistence.entity.PrivateToolSecretVersionEntity;
+import dev.workbench.persistence.repository.PrivateToolSecretVersionRepository;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 凭据版本闭环：轮换撤销旧版本、撤销后拒绝解密、掩码摘要不含明文。
+ *
+ * <p>仓库使用内存假实现，事务模板用「直接执行」的桩，避免把纯并发语义的断言绑到真实数据库。
+ */
+class PrivateToolSecretServiceTest {
+  private final ObjectMapper json = new ObjectMapper();
+  private final Map<String, PrivateToolSecretVersionEntity> rows = new LinkedHashMap<>();
+  private PrivateToolSecretVersionRepository repository;
+  private PrivateToolSecretService service;
+
+  @BeforeEach
+  void setUp() {
+    repository = Mockito.mock(PrivateToolSecretVersionRepository.class);
+    when(repository.findLiveByToolId(anyString())).thenAnswer(this::live);
+    when(repository.findByToolIdOrderBySecretVersionDesc(anyString())).thenAnswer(this::all);
+    when(repository.findByToolIdAndSecretVersion(anyString(), anyInt()))
+        .thenAnswer(
+            invocation ->
+                Optional.ofNullable(
+                    rows.get(key(invocation.getArgument(0), invocation.getArgument(1)))));
+    when(repository.save(any(PrivateToolSecretVersionEntity.class)))
+        .thenAnswer(
+            invocation -> {
+              var entity = invocation.getArgument(0, PrivateToolSecretVersionEntity.class);
+              rows.put(key(entity.getToolId(), entity.getSecretVersion()), entity);
+              return entity;
+            });
+    when(repository.saveAndFlush(any(PrivateToolSecretVersionEntity.class)))
+        .thenAnswer(
+            invocation -> {
+              var entity = invocation.getArgument(0, PrivateToolSecretVersionEntity.class);
+              rows.put(key(entity.getToolId(), entity.getSecretVersion()), entity);
+              return entity;
+            });
+    var transactions = Mockito.mock(TransactionTemplate.class);
+    when(transactions.execute(any()))
+        .thenAnswer(
+            invocation -> {
+              var callback =
+                  invocation.getArgument(
+                      0, org.springframework.transaction.support.TransactionCallback.class);
+              return callback.doInTransaction(null);
+            });
+    service =
+        new PrivateToolSecretService(
+            repository, transactions, json, new SecretCipher(new byte[32]));
+  }
+
+  private List<PrivateToolSecretVersionEntity> live(
+      org.mockito.invocation.InvocationOnMock invocation) {
+    String toolId = invocation.getArgument(0);
+    var result = new ArrayList<PrivateToolSecretVersionEntity>();
+    for (var row : rows.values())
+      if (row.getToolId().equals(toolId) && !row.revoked()) result.add(row);
+    return result;
+  }
+
+  private List<PrivateToolSecretVersionEntity> all(
+      org.mockito.invocation.InvocationOnMock invocation) {
+    String toolId = invocation.getArgument(0);
+    return rows.values().stream()
+        .filter(row -> row.getToolId().equals(toolId))
+        .sorted((left, right) -> Integer.compare(right.getSecretVersion(), left.getSecretVersion()))
+        .toList();
+  }
+
+  private static String key(String toolId, int version) {
+    return toolId + "#" + version;
+  }
+
+  private static String secret(String token) {
+    return "{\"headers\":{\"Authorization\":\"Bearer " + token + "\"}}";
+  }
+
+  @Test
+  void rotationRevokesPreviousVersionAndKeepsOnlyMaskedSummary() {
+    var first = service.rotate("tool-1", secret("one"), null);
+    assertEquals(1, first.secretVersion());
+    assertTrue(first.revokedVersions().isEmpty());
+    var second = service.rotate("tool-1", secret("two"), null);
+    assertEquals(2, second.secretVersion());
+    assertEquals(List.of(1), second.revokedVersions());
+    assertTrue(second.maskedSummary().contains("Authorization"));
+    // 掩码摘要绝不能包含明文令牌。
+    assertTrue(!second.maskedSummary().contains("two"));
+
+    var failure =
+        assertThrows(
+            PrivateToolSecretService.CredentialVersionRevoked.class,
+            () -> service.requireLive("tool-1", 1));
+    assertEquals("CREDENTIAL_VERSION_REVOKED", failure.code());
+    service.requireLive("tool-1", 2);
+  }
+
+  @Test
+  void liveCredentialDecryptsToHeadersAndRejectsUnknownVersion() {
+    service.rotate("tool-1", secret("token"), null);
+    Map<String, String> headers = service.headers("tool-1", 1);
+    assertEquals("Bearer token", headers.get("Authorization"));
+
+    var missing =
+        assertThrows(
+            PrivateToolSecretService.CredentialVersionRevoked.class,
+            () -> service.headers("tool-1", 99));
+    assertEquals("CREDENTIAL_VERSION_REVOKED", missing.code());
+  }
+
+  @Test
+  void versionsViewNeverReturnsCiphertext() {
+    service.rotate("tool-1", secret("token"), "Authorization ****");
+    var views = service.versions("tool-1");
+    assertEquals(1, views.size());
+    assertEquals("Authorization ****", views.getFirst().maskedSummary());
+    assertNotNull(views.getFirst().createdAt());
+    assertEquals(null, views.getFirst().revokedAt());
+  }
+
+  @Test
+  void dangerousHeaderNamesAreDroppedBeforeSending() {
+    service.rotate(
+        "tool-1",
+        "{\"headers\":{\"Host\":\"evil\",\"Content-Length\":\"999\",\"X-Api-Key\":\"k\"}}",
+        null);
+    Map<String, String> headers = service.headers("tool-1", 1);
+    assertEquals(1, headers.size());
+    assertEquals("k", headers.get("X-Api-Key"));
+  }
+}

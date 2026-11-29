@@ -31,8 +31,20 @@ public final class ConservativeToolRiskPolicy implements ToolRiskPolicy {
 
   @Override
   public ToolRiskAssessment assess(ToolRiskContext context) {
+    ToolRiskAssessment assessed = assessDeclared(context);
+    // 服务端契约可以抬高最低风险（例如私有 WRITE 强制 HIGH），但绝不能把策略判定降下来。
+    if (context.minimumRiskLevel().ordinal() > assessed.level().ordinal())
+      return new ToolRiskAssessment(
+          context.minimumRiskLevel(),
+          assessed.reason() + "；工具契约要求至少 " + context.minimumRiskLevel().name() + " 风险。");
+    return assessed;
+  }
+
+  private ToolRiskAssessment assessDeclared(ToolRiskContext context) {
     if (context.effect() == ToolEffect.READ_ONLY)
       return new ToolRiskAssessment(ToolRiskLevel.LOW, "只读调用，不产生外部副作用");
+    if (context.toolName().startsWith("http_private_"))
+      return new ToolRiskAssessment(ToolRiskLevel.HIGH, "受控 HTTP 写请求可能改变远端状态，需要用户显式批准");
     if (!context.targetPaths().isEmpty()) {
       for (String path : context.targetPaths())
         for (String marker : SENSITIVE_MARKERS)

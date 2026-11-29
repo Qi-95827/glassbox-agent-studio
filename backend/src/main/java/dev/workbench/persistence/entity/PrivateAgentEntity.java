@@ -7,6 +7,8 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import org.springframework.data.domain.Persistable;
 
 /** 用户私有 Agent 的可编辑草稿；发布时固定 Skill、工具和权限类别。 */
@@ -53,6 +55,25 @@ public class PrivateAgentEntity implements Persistable<String> {
   @Column(name = "tool_refs_json", nullable = false, length = 4000)
   private String toolRefsJson;
 
+  /** 声明协议：v1 为历史推导，v2 显式携带内置工具、MCP 子集、默认预算与结构化 Prompt。 */
+  @Column(name = "spec_protocol", nullable = false, length = 32)
+  private String specProtocol;
+
+  /** v2 内置工具白名单；空数组明确表示授予 0 项，而不是回退到角色推导。 */
+  @Column(name = "builtin_tools_json", nullable = false, length = 1000)
+  private String builtinToolsJson;
+
+  /** v2 固定的 MCP 工具引用（服务器、工具名、schema 摘要与风险快照）。 */
+  @Column(name = "mcp_tool_refs_json", nullable = false, length = 4000)
+  private String mcpToolRefsJson;
+
+  @Column(name = "default_budget_json", length = 500)
+  private String defaultBudgetJson;
+
+  @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+  @Column(name = "prompt_sections_json")
+  private String promptSectionsJson;
+
   @Column(name = "draft_sha256", nullable = false, length = 64)
   private String draftSha256;
 
@@ -83,6 +104,9 @@ public class PrivateAgentEntity implements Persistable<String> {
     this.modelStrategy = "INHERIT_TASK";
     this.skillRefsJson = "[]";
     this.toolRefsJson = "[]";
+    this.specProtocol = "private-agent-v1";
+    this.builtinToolsJson = "[]";
+    this.mcpToolRefsJson = "[]";
     this.createdAt = createdAt;
     this.updatedAt = createdAt;
   }
@@ -185,6 +209,46 @@ public class PrivateAgentEntity implements Persistable<String> {
 
   public void setToolRefsJson(String toolRefsJson) {
     this.toolRefsJson = toolRefsJson;
+  }
+
+  public String getSpecProtocol() {
+    return specProtocol;
+  }
+
+  public void setSpecProtocol(String specProtocol) {
+    this.specProtocol = specProtocol;
+  }
+
+  public String getBuiltinToolsJson() {
+    return builtinToolsJson;
+  }
+
+  public void setBuiltinToolsJson(String builtinToolsJson) {
+    this.builtinToolsJson = builtinToolsJson;
+  }
+
+  public String getMcpToolRefsJson() {
+    return mcpToolRefsJson;
+  }
+
+  public void setMcpToolRefsJson(String mcpToolRefsJson) {
+    this.mcpToolRefsJson = mcpToolRefsJson;
+  }
+
+  public String getDefaultBudgetJson() {
+    return defaultBudgetJson;
+  }
+
+  public void setDefaultBudgetJson(String defaultBudgetJson) {
+    this.defaultBudgetJson = defaultBudgetJson;
+  }
+
+  public String getPromptSectionsJson() {
+    return promptSectionsJson;
+  }
+
+  public void setPromptSectionsJson(String promptSectionsJson) {
+    this.promptSectionsJson = promptSectionsJson;
   }
 
   public String getDraftSha256() {

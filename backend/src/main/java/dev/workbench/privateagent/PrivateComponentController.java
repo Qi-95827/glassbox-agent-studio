@@ -4,17 +4,24 @@ import dev.workbench.privateagent.PrivateComponentModels.AgentRequest;
 import dev.workbench.privateagent.PrivateComponentModels.AgentVersionView;
 import dev.workbench.privateagent.PrivateComponentModels.AgentView;
 import dev.workbench.privateagent.PrivateComponentModels.Draft;
+import dev.workbench.privateagent.PrivateComponentModels.PreviewRequest;
+import dev.workbench.privateagent.PrivateComponentModels.PreviewView;
+import dev.workbench.privateagent.PrivateComponentModels.RecipeView;
 import dev.workbench.privateagent.PrivateComponentModels.SkillRequest;
 import dev.workbench.privateagent.PrivateComponentModels.SkillView;
 import dev.workbench.privateagent.PrivateComponentModels.ToolRequest;
 import dev.workbench.privateagent.PrivateComponentModels.ToolView;
 import java.util.List;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** 「我的 Skill / 我的工具 / 我的 Agent」入口；所有操作使用服务端会话归属。 */
@@ -117,10 +124,49 @@ public class PrivateComponentController {
     return components.agentVersions(id);
   }
 
-  public record DraftRequest(String idea, String mode) {}
+  public record DraftRequest(
+      String idea, String mode, String currentDraft, String refinementFeedback) {
+    public DraftRequest(String idea, String mode) {
+      this(idea, mode, null, null);
+    }
+  }
 
   @PostMapping("/agents/draft")
   Draft draft(@RequestBody DraftRequest request) {
-    return components.draftFromIdea(request.idea(), request.mode());
+    return components.draftFromIdea(
+        request.refinementFeedback() == null || request.refinementFeedback().isBlank()
+            ? request.idea()
+            : (request.currentDraft() == null ? "" : request.currentDraft() + "\n\n")
+                + "新一轮修订要求："
+                + request.refinementFeedback(),
+        request.mode());
+  }
+
+  /** 同源权限漏斗预览：直接复用运行期授予解析，不写库、不注册工具。 */
+  @PostMapping("/agents/preview-funnel")
+  PreviewView previewFunnel(@RequestBody PreviewRequest request) {
+    return components.previewFunnel(request);
+  }
+
+  /** 无密钥配方：JSON 原样返回，Markdown 由服务端渲染成纯文本。 */
+  @GetMapping("/agents/{id}/versions/{version}/recipe")
+  ResponseEntity<?> recipe(
+      @PathVariable String id,
+      @PathVariable int version,
+      @RequestParam(name = "format", required = false, defaultValue = "json") String format) {
+    RecipeView recipe = components.recipe(id, version);
+    if (!"md".equalsIgnoreCase(format)) return ResponseEntity.ok(recipe);
+    String markdown = PrivateRecipeRenderer.markdown(recipe);
+    return ResponseEntity.ok()
+        .header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_MARKDOWN_VALUE + ";charset=UTF-8")
+        .body(markdown);
+  }
+
+  public record RotateSecretRequest(String secretJson, String maskedSummary) {}
+
+  /** 轮换凭据：响应只返回掩码摘要与新版本号，绝不回显密文。 */
+  @PostMapping("/tools/{id}/rotate-secret")
+  ToolView rotateSecret(@PathVariable String id, @RequestBody RotateSecretRequest request) {
+    return components.rotateToolSecret(id, request.secretJson(), request.maskedSummary());
   }
 }

@@ -54,6 +54,17 @@ public interface AgentRuntime {
     return ToolApprovalDecision.reject("当前运行未配置动态审批通道，高危工具不会自动执行。");
   }
 
+  /**
+   * 携带工具规格摘要的审批入口。
+   *
+   * <p>V2 审批单必须绑定 {@code specSha256} 才能让「工具升级或改配后旧批准单失效」成立；默认实现
+   * 退化为不带摘要的旧入口，保证历史运行与测试桩无需同步改造。
+   */
+  default ToolApprovalDecision approvalDecision(
+      String toolName, int version, String argsJson, ToolRiskAssessment risk, String specSha256) {
+    return approvalDecision(toolName, version, argsJson, risk);
+  }
+
   /** 价格版本允许的单次输出上限；没有硬费用预算时为空。 */
   default Integer maxOutputTokens() {
     return null;

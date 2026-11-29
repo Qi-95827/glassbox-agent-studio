@@ -19,7 +19,8 @@ public final class ToolContracts {
       case SIMULATED_INSPECTION, WORKSPACE_READ, WORKSPACE_SEARCH, KNOWLEDGE_SEARCH,
               CONTEXT_ARTIFACT_READ ->
           ToolEffect.READ_ONLY;
-      case WORKSPACE_WRITE, MCP -> ToolEffect.WRITE;
+      // 受控 HTTP 的写语义由具体方法决定，这里给出静态默认值，实际调用使用显式推导的效果。
+      case WORKSPACE_WRITE, PRIVATE_HTTP, MCP -> ToolEffect.WRITE;
     };
   }
 
@@ -29,8 +30,8 @@ public final class ToolContracts {
       throw new IllegalArgumentException("工具契约参数无效。");
     return switch (kind) {
       case SIMULATED_INSPECTION -> SIMULATED_VERSION;
-      case KNOWLEDGE_SEARCH, CONTEXT_ARTIFACT_READ ->
-          // 这两个只读工具的作用域由运行与工作区标识决定，与授权文件数量无关。
+      case KNOWLEDGE_SEARCH, CONTEXT_ARTIFACT_READ, PRIVATE_HTTP ->
+          // 这三个工具的作用域由运行、工作区或冻结的工具版本决定，与授权文件数量无关。
           READ_SCOPE_VERSION;
       case WORKSPACE_SEARCH -> {
         if (fileCount == 0) throw new IllegalArgumentException("搜索工具需要授权文件。");

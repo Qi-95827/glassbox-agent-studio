@@ -39,7 +39,11 @@ class AgentToolRegistryPrivateSpecTest {
     Class<?> pinnedType =
         Class.forName(
             "dev.workbench.framework.agent.definition.PrivateAgentDefinitionSource$PinnedTool");
-    var constructor = pinnedType.getDeclaredConstructors()[0];
+    var constructor =
+        java.util.Arrays.stream(pinnedType.getDeclaredConstructors())
+            .filter(item -> item.getParameterCount() == 7)
+            .findFirst()
+            .orElseThrow();
     constructor.setAccessible(true);
     Object pinned =
         constructor.newInstance(
