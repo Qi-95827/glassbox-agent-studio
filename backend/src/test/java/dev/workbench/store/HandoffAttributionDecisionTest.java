@@ -38,6 +38,16 @@ class HandoffAttributionDecisionTest {
   }
 
   @Test
+  void middleWindowRetentionIsCountedExactlyNotAsPrefix() {
+    String middle = "MIDDLE-WINDOW-UNIQUE-0123456789";
+    String full = "A".repeat(100) + middle + "B".repeat(100);
+    String prompt = "压缩头\n" + middle + "\n压缩尾";
+    var decision = HandoffAttributionStore.decideFirstCall(full, excerptOf(full), prompt);
+    assertEquals("INJECTED_COMPACTED", decision.status());
+    assertEquals(middle.length(), decision.injectedChars(), "中段窗口必须按实际命中字符计入");
+  }
+
+  @Test
   void droppedEdgeHasZeroCharactersAndZeroTokens() {
     var decision =
         HandoffAttributionStore.decideFirstCall("完整正文", "完整正", "提示词里没有这条边");

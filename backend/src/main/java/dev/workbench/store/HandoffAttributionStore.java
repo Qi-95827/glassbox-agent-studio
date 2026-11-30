@@ -108,10 +108,10 @@ public class HandoffAttributionStore {
   }
 
   /**
-   * 逐边精确判定：优先用该边**完整正文**命中，而不是 200 字摘录。
+   * 逐边判定：优先用该边**完整正文**命中，而不是 200 字摘录。
    *
-   * <p>同前缀双上游各查各的正文，互不串边；未整体命中时用最长可命中前缀逼近压缩保留量，
-   * 其余边一律 0，绝不用别的边的字符数顶替。
+   * <p>同前缀双上游各查各的正文，互不串边；未整体命中时，按该边正文与最终提示词的**公共子串覆盖**统计实际保留字符：
+   * 压缩器保留中段窗口时同样计入（不再假设只保留前缀），任一连续命中不足 24 字符的碎片不计，避免通用套话虚增。
    */
   static FirstCallDecision decideFirstCall(String fullText, String excerpt, String promptText) {
     if (promptText == null || promptText.isBlank())
@@ -119,21 +119,98 @@ public class HandoffAttributionStore {
     if (fullText == null || fullText.isBlank()) return decideFirstCall(excerpt, promptText);
     if (promptText.contains(fullText))
       return new FirstCallDecision("INJECTED_FULL", fullText.length());
-    int low = 1;
-    int high = fullText.length() - 1;
-    int best = 0;
-    while (low <= high) {
-      int middle = (low + high) >>> 1;
-      if (promptText.contains(fullText.substring(0, middle))) {
-        best = middle;
-        low = middle + 1;
+    int retained = retainedChars(fullText, promptText);
+    return retained >= MIN_RETAINED_RUN
+        ? new FirstCallDecision("INJECTED_COMPACTED", retained)
+        : new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+  }
+
+  /** 连续命中少于此长度的碎片视为通用套话，不计入保留字符。 */
+  private static final int MIN_RETAINED_RUN = 24;
+
+  /**
+   * 用后缀自动机求 {@code fullText} 中被 {@code prompt} 覆盖的字符数。
+   *
+   * <p>对提示词每个位置取「以该位置结尾、且是 fullText 子串」的最长匹配，把该匹配在 fullText 中的出现区间标记为已保留；
+   * 区间并集大小即实际保留字符数。中段窗口、前后拼接都能计入，且不会把同一段字符重复计数。
+   */
+  private static int retainedChars(String fullText, String promptText) {
+    int n = fullText.length();
+    if (n < MIN_RETAINED_RUN) return 0;
+    int capacity = Math.max(2, n * 2 + 1);
+    int[] link = new int[capacity];
+    int[] length = new int[capacity];
+    int[] firstEnd = new int[capacity];
+    var transitions = new java.util.ArrayList<java.util.Map<Integer, Integer>>(capacity);
+    for (int i = 0; i < capacity; i++) transitions.add(new java.util.HashMap<>());
+    link[0] = -1;
+    int size = 1;
+    int last = 0;
+    for (int index = 0; index < n; index++) {
+      int symbol = fullText.charAt(index);
+      int current = size++;
+      length[current] = length[last] + 1;
+      firstEnd[current] = index;
+      int cursor = last;
+      while (cursor != -1 && !transitions.get(cursor).containsKey(symbol)) {
+        transitions.get(cursor).put(symbol, current);
+        cursor = link[cursor];
+      }
+      if (cursor == -1) {
+        link[current] = 0;
       } else {
-        high = middle - 1;
+        int next = transitions.get(cursor).get(symbol);
+        if (length[cursor] + 1 == length[next]) {
+          link[current] = next;
+        } else {
+          int clone = size++;
+          length[clone] = length[cursor] + 1;
+          firstEnd[clone] = firstEnd[next];
+          transitions.set(clone, new java.util.HashMap<>(transitions.get(next)));
+          link[clone] = link[next];
+          while (cursor != -1 && transitions.get(cursor).getOrDefault(symbol, -1) == next) {
+            transitions.get(cursor).put(symbol, clone);
+            cursor = link[cursor];
+          }
+          link[next] = clone;
+          link[current] = clone;
+        }
+      }
+      last = current;
+    }
+    int[] diff = new int[n + 1];
+    int state = 0;
+    int matched = 0;
+    for (int index = 0; index < promptText.length(); index++) {
+      int symbol = promptText.charAt(index);
+      while (state != 0 && !transitions.get(state).containsKey(symbol)) {
+        state = link[state];
+        matched = Math.min(matched, length[state]);
+      }
+      var next = transitions.get(state).get(symbol);
+      if (next == null) {
+        state = 0;
+        matched = 0;
+        continue;
+      }
+      state = next;
+      matched++;
+      if (matched >= MIN_RETAINED_RUN) {
+        int end = firstEnd[state];
+        int start = end - matched + 1;
+        if (start >= 0 && end < n) {
+          diff[start]++;
+          diff[end + 1]--;
+        }
       }
     }
-    return best > 0
-        ? new FirstCallDecision("INJECTED_COMPACTED", best)
-        : new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+    int covered = 0;
+    int active = 0;
+    for (int index = 0; index < n; index++) {
+      active += diff[index];
+      if (active > 0) covered++;
+    }
+    return covered;
   }
 
   /** 兼容旧断言：只返回状态。 */
