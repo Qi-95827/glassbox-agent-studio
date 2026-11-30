@@ -12,20 +12,58 @@ class HandoffAttributionDecisionTest {
   }
 
   @Test
-  void samePrefixUpstreamsDoNotShareFullAttribution() {
+  void samePrefixUpstreamsUseTheirOwnSectionsNotWholePrompt() {
     String prefix = "A".repeat(300);
     String first = prefix + "END-FIRST";
     String second = prefix + "TAIL-SECOND";
-    String prompt = "前置上下文\n" + first + "\n结束";
+    // 只有上游 A 的区段被保留；B 的区段整体缺失。
+    String prompt =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-a\",\"result\":\""
+            + first
+            + "\"}]}";
     var firstDecision =
-        HandoffAttributionStore.decideFirstCall(first, excerptOf(first), prompt);
+        HandoffAttributionStore.decideFirstCall(first, excerptOf(first), prompt, "node-a");
     var secondDecision =
-        HandoffAttributionStore.decideFirstCall(second, excerptOf(second), prompt);
+        HandoffAttributionStore.decideFirstCall(second, excerptOf(second), prompt, "node-b");
     assertEquals("INJECTED_FULL", firstDecision.status());
     assertEquals(first.length(), firstDecision.injectedChars());
-    assertNotEquals("INJECTED_FULL", secondDecision.status(), "另一条边不得因同前缀被判全量");
-    assertEquals("INJECTED_COMPACTED", secondDecision.status());
-    assertEquals(300, secondDecision.injectedChars(), "只保留真正出现在提示词里的前缀");
+    assertEquals("DROPPED_BY_COMPACTION", secondDecision.status());
+    assertEquals(0, secondDecision.injectedChars(), "共享前缀不得从另一条边的区段串入");
+  }
+
+  @Test
+  void sectionRetentionHonoursTwentyThreeAndTwentyFourCharacterBoundary() {
+    String full = "P".repeat(100) + "UNIQUE-TAIL";
+    String prompt23 =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-1\",\"result\":\""
+            + full.substring(0, 23)
+            + "\"}]}";
+    String prompt24 =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-1\",\"result\":\""
+            + full.substring(0, 24)
+            + "\"}]}";
+    var decision23 =
+        HandoffAttributionStore.decideFirstCall(full, excerptOf(full), prompt23, "node-1");
+    var decision24 =
+        HandoffAttributionStore.decideFirstCall(full, excerptOf(full), prompt24, "node-1");
+    assertEquals("DROPPED_BY_COMPACTION", decision23.status());
+    assertEquals(0, decision23.injectedChars());
+    assertEquals("INJECTED_COMPACTED", decision24.status());
+    assertEquals(24, decision24.injectedChars());
+  }
+
+  @Test
+  void sectionMiddleWindowIsCountedWithinItsOwnSection() {
+    String middle = "MIDDLE-WINDOW-UNIQUE-0123456789";
+    String full = "A".repeat(100) + middle + "B".repeat(100);
+    String prompt =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-1\",\"result\":\""
+            + middle
+            + "\"}]}";
+    var decision =
+        HandoffAttributionStore.decideFirstCall(full, excerptOf(full), prompt, "node-1");
+    assertEquals("INJECTED_COMPACTED", decision.status());
+    assertEquals(middle.length(), decision.injectedChars());
   }
 
   @Test

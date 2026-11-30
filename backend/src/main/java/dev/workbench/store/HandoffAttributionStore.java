@@ -128,6 +128,57 @@ public class HandoffAttributionStore {
   /** 连续命中少于此长度的碎片视为通用套话，不计入保留字符。 */
   private static final int MIN_RETAINED_RUN = 24;
 
+  /** 生产路径按依赖节点分段判定：只在自身交付区段内统计，绝不拿整份提示词搜索。 */
+  static FirstCallDecision decideFirstCall(
+      String fullText, String excerpt, String promptText, String dependencyNodeId) {
+    if (dependencyNodeId == null || dependencyNodeId.isBlank())
+      return decideFirstCall(fullText, excerpt, promptText);
+    String section = sectionText(promptText, dependencyNodeId);
+    if (section == null) return new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+    return decideFirstCall(fullText, excerpt, section);
+  }
+
+  private static final com.fasterxml.jackson.databind.ObjectMapper PROMPT_JSON =
+      new com.fasterxml.jackson.databind.ObjectMapper();
+
+  /**
+   * 取该依赖在最终提示词中的独立交付区段。
+   *
+   * <p>正常输入是调度器序列化的 StepInput JSON，按 {@code dependencies[].dependencyNodeId} 精确取 {@code result}；
+   * 压缩/截断导致 JSON 不可解析时按标记截取到下一个依赖标记，标记已丢失则返回 null（宁可判 0，也不跨边借用）。
+   */
+  private static String sectionText(String promptText, String dependencyNodeId) {
+    if (promptText == null || promptText.isBlank()) return null;
+    try {
+      var root = PROMPT_JSON.readTree(promptText);
+      var dependencies = root.path("dependencies");
+      if (dependencies.isArray()) {
+        for (var dependency : dependencies) {
+          if (dependencyNodeId.equals(dependency.path("dependencyNodeId").asText())) {
+            var result = dependency.get("result");
+            return result == null || result.isNull() ? "" : result.asText();
+          }
+        }
+      }
+    } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+      // 压缩后可能不再是合法 JSON，走标记截取。
+    }
+    String marker = "\"dependencyNodeId\":\"" + dependencyNodeId + "\"";
+    int start = promptText.indexOf(marker);
+    if (start < 0) return null;
+    int next = promptText.indexOf("\"dependencyNodeId\":\"", start + marker.length());
+    String section = next < 0 ? promptText.substring(start) : promptText.substring(start, next);
+    int resultKey = section.indexOf("\"result\":");
+    if (resultKey < 0) return section;
+    int quote = section.indexOf('"', resultKey + "\"result\":".length());
+    if (quote < 0) return section;
+    try {
+      return PROMPT_JSON.readValue(section.substring(quote), String.class);
+    } catch (java.io.IOException failed) {
+      return section;
+    }
+  }
+
   /**
    * 用后缀自动机求 {@code fullText} 中被 {@code prompt} 覆盖的字符数。
    *
@@ -250,7 +301,8 @@ public class HandoffAttributionStore {
       if (!"ACCEPTED_NO_MODEL_CALL".equals(row.status())) continue;
       String fullText =
           fullTexts == null ? null : fullTexts.get(row.dependencyNodeId());
-      var decision = decideFirstCall(fullText, row.excerptPreview(), promptText);
+      var decision =
+          decideFirstCall(fullText, row.excerptPreview(), promptText, row.dependencyNodeId());
       int injected = "INJECTED_FULL".equals(decision.status()) ? row.rawChars() : decision.injectedChars();
       updated +=
           jdbc.update(
