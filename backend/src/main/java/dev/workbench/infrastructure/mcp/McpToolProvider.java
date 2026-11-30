@@ -76,9 +76,12 @@ public class McpToolProvider {
     if (pinnedRefs != null)
       for (var ref : pinnedRefs) {
         if (ref == null) continue;
-        byName.put(key(ref.serverSlug(), ref.toolName()), ref);
-        if (ref.serverId() != null && !ref.serverId().isBlank())
+        // 固定引用带不可变 serverId 时只进 byId：绝不允许同 slug 的替代服务器顶替。
+        if (ref.serverId() != null && !ref.serverId().isBlank()) {
           byId.put(key(ref.serverId(), ref.toolName()), ref);
+        } else {
+          byName.put(key(ref.serverSlug(), ref.toolName()), ref);
+        }
       }
     var result = new ArrayList<Binding>();
     for (var server : servers.findByOwnerScopeKeyAndEnabledTrueOrderByUpdatedAtDesc(ownerKey)) {
@@ -144,10 +147,16 @@ public class McpToolProvider {
       return dev.workbench.framework.tool.CanonicalJson.sha256(schema);
     }
 
-    /** 审批与装配共用同一份规格摘要：漂移后用空串强制重新审批。 */
+    /**
+     * 审批与装配共用同一份实时摘要：始终绑定真实 serverId + toolName + 当前 schema 摘要。
+     *
+     * <p>漂移时摘要会变化（而不是退化为空串），空摘要不再可能被误判为「两者相同」。
+     */
     public String specSha256() {
-      if (pinned == null) return schemaSha256();
-      return schemaDrifted() ? "" : pinned.schemaSha256();
+      String serverId = server.getId() == null ? "" : server.getId();
+      String toolName = tool.getName() == null ? "" : tool.getName();
+      return dev.workbench.framework.tool.CanonicalJson.sha256(
+          serverId + "|" + toolName + "|" + schemaSha256());
     }
 
     private static int rank(String level) {

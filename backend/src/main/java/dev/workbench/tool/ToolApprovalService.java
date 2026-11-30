@@ -276,7 +276,7 @@ public class ToolApprovalService {
                     && java.util.Objects.equals(argsJson, row.getOriginalArgsJson())
                     && row.getStatus() != ToolApprovalStatus.EXPIRED
                     && row.getStatus() != ToolApprovalStatus.PENDING)
-        .filter(row -> specMatches(specSha256, row.getToolSpecSha256()))
+        .filter(row -> specMatches(specSha256, row.getToolSpecSha256(), toolName))
         .filter(this::finalArgsMatches)
         .findFirst()
         .orElse(null);
@@ -306,10 +306,20 @@ public class ToolApprovalService {
    * <p>历史工具两侧都为空（v1 未记录规格）仍可复用；只要一侧带摘要而另一侧为空或不同，就必须重建审批，
    * 杜绝 V2/带规格工具遇到空摘要时跳过比较的漏洞。
    */
-  private static boolean specMatches(String requested, String stored) {
+  private static boolean specMatches(String requested, String stored, String toolName) {
     String left = requested == null ? "" : requested.strip();
     String right = stored == null ? "" : stored.strip();
+    // MCP 与私有工具必须带非空规格摘要；空摘要绝不与任何历史审批（包括空摘要）判为相等。
+    if (requiresSpecDigest(toolName) && left.isEmpty()) return false;
     return left.equals(right);
+  }
+
+  /** 内置 V1 工具没有规格摘要；MCP 与私有工具按命名空间判定为摘要绑定类。 */
+  private static boolean requiresSpecDigest(String toolName) {
+    if (toolName == null) return false;
+    return toolName.startsWith("mcp::")
+        || toolName.contains("_private_")
+        || toolName.startsWith("private-");
   }
 
   private static ToolApprovalDecision decision(ToolApprovalRequestEntity row) {

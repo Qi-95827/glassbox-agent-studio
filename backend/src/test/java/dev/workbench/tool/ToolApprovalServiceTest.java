@@ -92,6 +92,67 @@ class ToolApprovalServiceTest {
   }
 
   @Test
+  void blankSpecOnBoundToolNeverReusesHistoricalApproval() {
+    String runId = UUID.randomUUID().toString();
+    String nodeId = UUID.randomUUID().toString();
+    var row = pending(runId, nodeId, "mcp::files::write", "{\"path\":\"a.txt\"}");
+    row.decide(
+        ToolApprovalStatus.APPROVED,
+        ToolApprovalAction.APPROVE.name(),
+        null,
+        "已批准",
+        Instant.now().toString());
+    when(approvals.findByRunIdOrderByRequestedAtDesc(runId)).thenReturn(List.of(row));
+    when(approvals.save(any()))
+        .thenAnswer(invocation -> invocation.getArgument(0, ToolApprovalRequestEntity.class));
+
+    var failure =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                service.await(
+                    runId,
+                    UUID.fromString(nodeId),
+                    UUID.randomUUID().toString(),
+                    "mcp::files::write",
+                    1,
+                    "{\"path\":\"a.txt\"}",
+                    new ToolRiskAssessment(ToolRiskLevel.HIGH, "外部工具写入"),
+                    () -> {},
+                    ""));
+    assertTrue(
+        failure.getMessage() != null && failure.getMessage().contains("timed out"),
+        "MCP 空摘要不得复用任何历史审批单");
+    verify(approvals, times(1)).save(any());
+  }
+
+  @Test
+  void blankSpecOnBuiltinV1StillReusesHistoricalApproval() {
+    String runId = UUID.randomUUID().toString();
+    String nodeId = UUID.randomUUID().toString();
+    var row = pending(runId, nodeId, "WORKSPACE_WRITE", "{\"path\":\"a.txt\"}");
+    row.decide(
+        ToolApprovalStatus.APPROVED,
+        ToolApprovalAction.APPROVE.name(),
+        null,
+        "已批准",
+        Instant.now().toString());
+    when(approvals.findByRunIdOrderByRequestedAtDesc(runId)).thenReturn(List.of(row));
+    var decision =
+        service.await(
+            runId,
+            UUID.fromString(nodeId),
+            UUID.randomUUID().toString(),
+            "WORKSPACE_WRITE",
+            1,
+            "{\"path\":\"a.txt\"}",
+            new ToolRiskAssessment(ToolRiskLevel.HIGH, "敏感路径"),
+            () -> {});
+    assertEquals(ToolApprovalAction.APPROVE, decision.action());
+    verify(approvals, never()).save(any());
+  }
+
+  @Test
   void specDriftForcesNewApprovalInsteadOfReusingApprovedOne() {
     String runId = UUID.randomUUID().toString();
     String nodeId = UUID.randomUUID().toString();

@@ -28,11 +28,15 @@ class McpDriftRiskBindingTest {
   }
 
   @Test
-  void schemaDriftForcesHighRiskAndEmptySpecDigest() {
+  void schemaDriftForcesHighRiskAndFreshLiveSpecDigest() {
     var drifted = binding("{\"type\":\"object\"}", "LOW", "a".repeat(64), "LOW");
     assertTrue(drifted.schemaDrifted());
     assertEquals("HIGH", drifted.riskLevel(), "漂移必须抬升到 HIGH，不能沿用低风险");
-    assertEquals("", drifted.specSha256(), "漂移后摘要为空，审批必须重建");
+    assertFalse(drifted.specSha256().isBlank(), "漂移后仍必须给出实时摘要，不能退化为空串");
+    assertEquals(
+        CanonicalJson.sha256(
+            "srv-1|create|" + CanonicalJson.sha256("{\"type\":\"object\"}")),
+        drifted.specSha256());
   }
 
   @Test
@@ -42,6 +46,8 @@ class McpDriftRiskBindingTest {
         binding(schema, "LOW", CanonicalJson.sha256(schema), "MEDIUM");
     assertFalse(binding.schemaDrifted());
     assertEquals("MEDIUM", binding.riskLevel(), "固定风险是下限，不允许重探测降级");
-    assertEquals(CanonicalJson.sha256(schema), binding.specSha256());
+    assertEquals(
+        CanonicalJson.sha256("srv-1|create|" + CanonicalJson.sha256(schema)),
+        binding.specSha256());
   }
 }

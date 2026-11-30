@@ -154,9 +154,12 @@ public class PrivateAgentStudioService {
                               mcpRef.pinnedSchemaSha256(),
                               mcpRef.pinnedRiskLevel()))
                   .toList());
-      var byServerTool = new java.util.HashMap<String, dev.workbench.infrastructure.mcp.McpToolProvider.Binding>();
-      for (var binding : liveBindings)
-        byServerTool.put(binding.server().getId() + "::" + binding.tool().getName(), binding);
+      var byServerId = new java.util.HashMap<String, dev.workbench.infrastructure.mcp.McpToolProvider.Binding>();
+      var byServerSlug = new java.util.HashMap<String, dev.workbench.infrastructure.mcp.McpToolProvider.Binding>();
+      for (var binding : liveBindings) {
+        byServerId.put(binding.server().getId() + "::" + binding.tool().getName(), binding);
+        byServerSlug.put(binding.server().getSlug() + "::" + binding.tool().getName(), binding);
+      }
       for (var refSpec : mcpRefs) {
         String exposedName = "mcp::" + refSpec.serverSlug() + "::" + refSpec.toolName();
         if (requested != null && !requested.isEmpty() && !requested.contains(refSpec.toolName())) {
@@ -169,7 +172,11 @@ public class PrivateAgentStudioService {
                   "本次运行未勾选该 MCP 工具。"));
           continue;
         }
-        var live = byServerTool.get(refSpec.serverId() + "::" + refSpec.toolName());
+        // 固定 serverId 只按 ID 查找，绝不回退同 slug 替代服务器；无 ID 的历史引用才按 slug 兼容。
+        var live =
+            refSpec.serverId() != null && !refSpec.serverId().isBlank()
+                ? byServerId.get(refSpec.serverId() + "::" + refSpec.toolName())
+                : byServerSlug.get(refSpec.serverSlug() + "::" + refSpec.toolName());
         if (live == null) {
           cropped.add(
               new CroppedView(
@@ -180,6 +187,7 @@ public class PrivateAgentStudioService {
                   "该 MCP 工具已被禁用或删除，本次运行不会装配。"));
           continue;
         }
+        String sourceServerId = live.server().getId();
         String risk = live.riskLevel();
         var admission = McpToolAdmission.decide(role, risk);
         if (!admission.allowed()) {
@@ -187,7 +195,7 @@ public class PrivateAgentStudioService {
               new CroppedView(
                   exposedName,
                   EffectiveToolGrant.SOURCE_MCP,
-                  refSpec.serverId(),
+                  sourceServerId,
                   admission.reasonCode(),
                   admission.reason()));
           continue;
@@ -197,7 +205,7 @@ public class PrivateAgentStudioService {
             new GrantView(
                 exposedName,
                 EffectiveToolGrant.SOURCE_MCP,
-                refSpec.serverId(),
+                sourceServerId,
                 1,
                 ToolKind.MCP.name(),
                 "WRITE",
