@@ -35,6 +35,7 @@ import io.agentscope.core.model.ToolSchema;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -151,8 +152,12 @@ class PrivateHttpRotateDuringApprovalIntegrationTest {
   @Autowired private dev.workbench.privateagent.PrivateToolConfigService tools;
   @Autowired private dev.workbench.tool.ToolApprovalService approvals;
   @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private dev.workbench.framework.outbound.ToolHttpRequestGuard guard;
   @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
   private dev.workbench.framework.outbound.PinnedOutboundHttpClient outbound;
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  private dev.workbench.privateagent.PrivateToolSecretService secrets;
 
   private static String secret(String token) {
     return "{\"headers\":{\"Authorization\":\"Bearer " + token + "\"}}";
@@ -160,6 +165,14 @@ class PrivateHttpRotateDuringApprovalIntegrationTest {
 
   @Test
   void revokedCredentialAfterApprovalPauseBlocksDelivery() throws Exception {
+    org.mockito.Mockito.when(
+            guard.validate(
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong()))
+        .thenReturn(
+            org.mockito.Mockito.mock(dev.workbench.framework.outbound.ValidatedTarget.class));
     String ws =
         workspaces.createIdeaWorkspace(List.of("index.html", "app.js", "a.txt")).id();
     var tool =
@@ -220,20 +233,60 @@ class PrivateHttpRotateDuringApprovalIntegrationTest {
       if (pending.isEmpty()) Thread.sleep(100);
     }
     assertTrue(pending.isPresent(), "高危私有 HTTP 工具必须进入审批暂停");
-    tools.rotateSecret(tool.id(), secret("sk-rotation-two"), null);
+    var lockCalls = new AtomicInteger();
+    var sendGate = new java.util.concurrent.CountDownLatch(1);
+    var releaseGate = new java.util.concurrent.CountDownLatch(1);
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              if (lockCalls.incrementAndGet() == 1) {
+                sendGate.countDown();
+                assertTrue(
+                    releaseGate.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    "发送前同步点必须被释放");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(secrets)
+        .lockFor(org.mockito.ArgumentMatchers.anyString());
+    // 先把「已批准」持久化，再让执行线程在取得读锁前停住；随后轮换提交，最后释放同一运行。
     approvals.decide(
         launched.runId(),
         pending.get().id(),
         dev.workbench.framework.tool.ToolApprovalAction.APPROVE,
         null,
         null);
+    if (!sendGate.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+      throw new AssertionError(
+          "审批持久化后未到达发送前同步点；status="
+              + runs.run(launched.runId()).get("STATUS")
+              + " reason="
+              + runs.run(launched.runId()).get("REASON")
+              + " attempt="
+              + jdbc.queryForList(
+                  "SELECT status, error_message FROM workflow_attempts WHERE run_id = ?",
+                  launched.runId()));
+    }
+    tools.rotateSecret(tool.id(), secret("sk-rotation-two"), null);
+    releaseGate.countDown();
     String status = "";
     for (int attempt = 0; attempt < 200; attempt++) {
       status = String.valueOf(runs.run(launched.runId()).get("STATUS"));
-      if (java.util.Set.of("FAILED", "LIMITED", "COMPLETED", "CANCELLED").contains(status)) break;
+      if (java.util.Set.of("FAILED", "LIMITED", "COMPLETED", "CANCELLED", "BLOCKED").contains(status))
+        break;
       Thread.sleep(100);
     }
+    assertTrue(
+        java.util.Set.of("FAILED", "LIMITED", "CANCELLED", "BLOCKED").contains(status),
+        "轮换后必须进入明确终态而不是超时挂起，实际：" + status);
     assertFalse("COMPLETED".equals(status), "轮换后恢复不得成功执行旧凭据工具");
+    String reason = String.valueOf(runs.run(launched.runId()).get("REASON"));
+    var events =
+        jdbc.queryForList(
+            "SELECT message FROM events WHERE run_id = ?", String.class, launched.runId());
+    assertTrue(
+        reason.contains("CREDENTIAL_VERSION_REVOKED")
+            || events.stream().anyMatch(event -> event.contains("CREDENTIAL_VERSION_REVOKED")),
+        "运行原因或事件必须包含 CREDENTIAL_VERSION_REVOKED；reason=" + reason + " events=" + events);
     verify(outbound, never()).send(any(), any(), any(), any(), any(), any());
   }
 }

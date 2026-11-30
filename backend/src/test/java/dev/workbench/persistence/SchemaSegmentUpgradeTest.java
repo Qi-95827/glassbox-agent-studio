@@ -38,7 +38,7 @@ class SchemaSegmentUpgradeTest {
   }
 
   @Test
-  void h2UpgradeFromV18KeepsLegacyRowsAndAppliesNewConstraints() {
+  void h2UpgradeFromV18StepsThroughEveryStationAndKeepsLegacyRows() {
     var db = h2("segment-h2");
     h2Flyway(db, "18").migrate();
     db.update(
@@ -49,26 +49,64 @@ class SchemaSegmentUpgradeTest {
         "[]",
         "2026-01-01T00:00:00Z");
 
-    h2Flyway(db, "21").migrate();
-
-    assertEquals(
-        1,
-        db.queryForObject(
-            "SELECT COUNT(*) FROM workflow_plan_controls WHERE run_id = 'legacy-run-1'",
-            Integer.class),
-        "升级不得删除既有运行控制行");
-    assertEquals(
-        1,
-        db.queryForObject(
-            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
-                + " WHERE TABLE_SCHEMA='PUBLIC' AND TABLE_NAME='WORKFLOW_BLUEPRINT_NODES'",
-            Integer.class));
-    assertEquals(
-        1,
-        db.queryForObject(
-            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
-                + " WHERE TABLE_SCHEMA='PUBLIC' AND TABLE_NAME='WORKFLOW_HANDOFF_CONTEXT_ATTRIBUTIONS'",
-            Integer.class));
+    for (String target : java.util.List.of("19", "20", "21")) {
+      h2Flyway(db, target).migrate();
+      assertEquals(
+          1,
+          db.queryForObject(
+              "SELECT COUNT(*) FROM workflow_plan_controls WHERE run_id = 'legacy-run-1'",
+              Integer.class),
+          "每站升级都不得删除既有运行控制行，停在 V" + target);
+      switch (target) {
+        case "19" -> {
+          assertEquals(
+              1,
+              db.queryForObject(
+                  "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS"
+                      + " WHERE TABLE_SCHEMA='PUBLIC' AND TABLE_NAME='PRIVATE_AGENTS'"
+                      + " AND COLUMN_NAME='SPEC_PROTOCOL' AND IS_NULLABLE='NO'",
+                  Integer.class),
+              "V19 必须补齐私有 Agent 规格列并保持非空");
+        }
+        case "20" -> {
+          assertEquals(
+              1,
+              db.queryForObject(
+                  "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
+                      + " WHERE TABLE_SCHEMA='PUBLIC' AND TABLE_NAME='WORKFLOW_BLUEPRINTS'",
+                  Integer.class),
+              "V20 必须建立蓝图主表");
+          assertEquals(
+              1,
+              db.queryForObject(
+                  "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
+                      + " WHERE TABLE_SCHEMA='PUBLIC' AND TABLE_NAME='WORKFLOW_BLUEPRINTS'"
+                      + " AND CONSTRAINT_TYPE='PRIMARY KEY'",
+                  Integer.class),
+              "V20 蓝图主键必须生效");
+        }
+        case "21" -> {
+          assertEquals(
+              1,
+              db.queryForObject(
+                  "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
+                      + " WHERE TABLE_SCHEMA='PUBLIC'"
+                      + " AND TABLE_NAME='WORKFLOW_HANDOFF_CONTEXT_ATTRIBUTIONS'",
+                  Integer.class),
+              "V21 必须建立归因表");
+          assertEquals(
+              1,
+              db.queryForObject(
+                  "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS"
+                      + " WHERE TABLE_SCHEMA='PUBLIC'"
+                      + " AND TABLE_NAME='WORKFLOW_HANDOFF_CONTEXT_ATTRIBUTIONS'"
+                      + " AND COLUMN_NAME='ATTRIBUTION_STATUS'",
+                  Integer.class),
+              "V21 必须补齐归因状态列");
+        }
+        default -> throw new IllegalStateException(target);
+      }
+    }
     assertThrows(
         DataAccessException.class,
         () ->
@@ -109,29 +147,52 @@ class SchemaSegmentUpgradeTest {
         "STEP_TEACHING",
         "[]",
         "2026-01-01T00:00:00Z");
-    Flyway.configure()
-        .dataSource(dataSource)
-        .locations("classpath:db/migration-pg")
-        .schemas(schema)
-        .defaultSchema(schema)
-        .target(MigrationVersion.fromVersion("11"))
-        .load()
-        .migrate();
     try {
-      assertEquals(
-          1,
-          db.queryForObject(
-              "SELECT COUNT(*) FROM " + schema + ".workflow_plan_controls"
-                  + " WHERE run_id = 'legacy-pg-run'",
-              Integer.class));
-      assertEquals(
-          3,
-          db.queryForObject(
-              "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?"
-                  + " AND table_name IN ('workflow_blueprints','workflow_handoff_context_attributions',"
-                  + " 'private_agent_versions')",
-              Integer.class,
-              schema));
+      for (String target : java.util.List.of("9", "10", "11")) {
+        Flyway.configure()
+            .dataSource(dataSource)
+            .locations("classpath:db/migration-pg")
+            .schemas(schema)
+            .defaultSchema(schema)
+            .target(MigrationVersion.fromVersion(target))
+            .load()
+            .migrate();
+        assertEquals(
+            1,
+            db.queryForObject(
+                "SELECT COUNT(*) FROM " + schema + ".workflow_plan_controls"
+                    + " WHERE run_id = 'legacy-pg-run'",
+                Integer.class),
+            "每站升级都必须保留既有行，停在 V" + target);
+        switch (target) {
+          case "9" -> assertEquals(
+              1,
+              db.queryForObject(
+                  "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = ?"
+                      + " AND table_name = 'private_agents' AND column_name = 'spec_protocol'"
+                      + " AND is_nullable = 'NO'",
+                  Integer.class,
+                  schema),
+              "PG V9 必须补齐私有 Agent 规格列");
+          case "10" -> assertEquals(
+              1,
+              db.queryForObject(
+                  "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?"
+                      + " AND table_name = 'workflow_blueprints'",
+                  Integer.class,
+                  schema),
+              "PG V10 必须建立蓝图主表");
+          case "11" -> assertEquals(
+              1,
+              db.queryForObject(
+                  "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?"
+                      + " AND table_name = 'workflow_handoff_context_attributions'",
+                  Integer.class,
+                  schema),
+              "PG V11 必须建立归因表");
+          default -> throw new IllegalStateException(target);
+        }
+      }
       assertThrows(
           DataAccessException.class,
           () ->

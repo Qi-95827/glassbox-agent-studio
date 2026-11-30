@@ -215,7 +215,7 @@ class WorkflowScheduler {
             activeAgents,
             control,
             StopCause.UNCLASSIFIED_FAILURE,
-            "工作流执行被拒绝：凭据版本已撤销，本次调用未发送。");
+            "工作流执行被拒绝：CREDENTIAL_VERSION_REVOKED（凭据版本已撤销，本次调用未发送）。");
       } else {
         stop(runId, task, activeAgents, control, StopCause.TOOL_EFFECT_UNKNOWN, "工具写入结果未知，请先核对工作区状态。");
       }
@@ -224,6 +224,7 @@ class WorkflowScheduler {
     } catch (IllegalArgumentException | IllegalStateException e) {
       // 装配、版本、授权或上下文约束拒绝：保留项目生成的安全原因，便于从运行详情定位。
       String detail = e.getMessage() == null ? "未提供原因。" : e.getMessage();
+      if (credentialRevoked(e)) detail = "CREDENTIAL_VERSION_REVOKED：" + detail;
       if (detail.length() > 400) detail = detail.substring(0, 399) + "…";
       stop(runId, task, activeAgents, control, StopCause.UNCLASSIFIED_FAILURE, "工作流执行被拒绝：" + detail);
     } catch (Exception e) {

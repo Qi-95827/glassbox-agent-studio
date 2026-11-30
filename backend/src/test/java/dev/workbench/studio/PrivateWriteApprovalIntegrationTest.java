@@ -56,6 +56,11 @@ class PrivateWriteApprovalIntegrationTest {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final java.util.concurrent.atomic.AtomicReference<String> EXPECTED_SHA =
       new java.util.concurrent.atomic.AtomicReference<>("");
+  private static final java.util.concurrent.atomic.AtomicReference<String> TARGET_PATH =
+      new java.util.concurrent.atomic.AtomicReference<>("a.txt");
+  private static final java.util.Map<String, String> SHA_BY_PATH =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private static volatile boolean multiFile;
   private static String toolConfig(String pattern) {
     return "{\"allowedPathPatterns\":[\"" + pattern + "\"]}";
   }
@@ -111,8 +116,14 @@ class PrivateWriteApprovalIntegrationTest {
               .findFirst()
               .orElse(null);
       if (tool == null) return reactor.core.publisher.Flux.just(text("没有可用的私有写工具"));
-      Map<String, Object> input =
-          Map.of("expectedSha256", EXPECTED_SHA.get(), "content", "updated by private write\n");
+      java.util.Map<String, Object> input = new java.util.LinkedHashMap<>();
+      if (multiFile) {
+        input.put("path", TARGET_PATH.get());
+        input.put("expectedSha256", SHA_BY_PATH.getOrDefault(TARGET_PATH.get(), ""));
+      } else {
+        input.put("expectedSha256", EXPECTED_SHA.get());
+      }
+      input.put("content", "updated by private write\n");
       try {
         return reactor.core.publisher.Flux.just(
             ChatResponse.builder()
@@ -149,6 +160,13 @@ class PrivateWriteApprovalIntegrationTest {
     }
   }
 
+  @org.junit.jupiter.api.BeforeEach
+  void resetModelTarget() {
+    multiFile = false;
+    TARGET_PATH.set("a.txt");
+    SHA_BY_PATH.clear();
+  }
+
   @Autowired private BlueprintService blueprints;
   @Autowired private BlueprintLaunchService launches;
   @Autowired private WorkspaceService workspaces;
@@ -161,11 +179,20 @@ class PrivateWriteApprovalIntegrationTest {
     return new LaunchRequest(ws, "目标", "mock", null, key, List.of(), List.of());
   }
 
-  private String workspace() {
-    return workspaces.createIdeaWorkspace(List.of("index.html", "app.js", "a.txt")).id();
+  private String workspace(String... files) {
+    return workspaces
+        .createIdeaWorkspace(
+            files.length == 0
+                ? List.of("index.html", "app.js", "a.txt")
+                : java.util.Arrays.asList(files))
+        .id();
   }
 
   private String blueprint(String pattern) {
+    return blueprint(pattern, List.of("a.txt"), List.of("a.txt"));
+  }
+
+  private String blueprint(String pattern, List<String> readPaths, List<String> writePaths) {
     var tool =
         components.publishTool(
             components
@@ -185,14 +212,14 @@ class PrivateWriteApprovalIntegrationTest {
                         List.of(
                             new dev.workbench.privateagent.PrivateComponentModels.ComponentRef(
                                 tool.id(), version)),
-                        "FIXED", "private-agent-v2", List.of("WORKSPACE_READ"), List.of(),
+                        "FIXED", "private-agent-v2", List.of(), List.of(),
                         new dev.workbench.privateagent.PrivateComponentModels.BudgetSpec(2, 2),
                         java.util.Map.of()))
                 .id());
     var write =
         new Node(
             "write", "实现", "WORKER", "private", "pa-" + agent.id(), 1,
-            List.of("a.txt"), List.of("a.txt"), List.of(), new Budget(2, 2), null, false, 0, 0);
+            readPaths, writePaths, List.of(), new Budget(2, 2), null, false, 0, 0);
     var review =
         new Node(
             "review", "审查", "REVIEWER", "reviewer", "builtin-reviewer", null,
@@ -229,6 +256,12 @@ class PrivateWriteApprovalIntegrationTest {
     }
   }
 
+  private long successfulWrites(String runId) {
+    return runs.tools(runId).stream()
+        .filter(tool -> "COMPLETED".equals(tool.get("STATUS")))
+        .count();
+  }
+
   @Test
   void approveWritesExactlyOnce() throws Exception {
     String ws = workspace();
@@ -243,6 +276,7 @@ class PrivateWriteApprovalIntegrationTest {
         null,
         null);
     awaitTerminal(launched.runId());
+    assertEquals(1, successfulWrites(launched.runId()), "批准后必须恰有一条成功写证据：" + runs.tools(launched.runId()));
     assertEquals(
         "updated by private write\n",
         workspaces.read(ws, "a.txt").content(),
@@ -263,9 +297,26 @@ class PrivateWriteApprovalIntegrationTest {
         null,
         "用户拒绝本次写入");
     awaitTerminal(launched.runId());
+    assertEquals(0, successfulWrites(launched.runId()), "拒绝后不得有成功写证据");
     assertEquals(original, workspaces.read(ws, "a.txt").content(), "拒绝后文件不得变化");
     assertTrue(
         String.valueOf(runs.run(launched.runId()).get("STATUS")).matches("FAILED|LIMITED|BLOCKED"));
+  }
+
+  @Test
+  void readOnlyFileCannotBeWritten() throws Exception {
+    String ws = workspace("index.html", "app.js", "a.txt", "b.txt");
+    String a = workspaces.read(ws, "a.txt").content();
+    String b = workspaces.read(ws, "b.txt").content();
+    var launched =
+        launches.launch(
+            blueprint("b.txt", List.of("a.txt", "b.txt"), List.of("a.txt")),
+            1,
+            request(ws, "private-write-readonly"));
+    awaitTerminal(launched.runId());
+    assertEquals(0, successfulWrites(launched.runId()), "只在读集的文件不得产生写证据");
+    assertEquals(a, workspaces.read(ws, "a.txt").content());
+    assertEquals(b, workspaces.read(ws, "b.txt").content());
   }
 
   @Test
@@ -274,19 +325,30 @@ class PrivateWriteApprovalIntegrationTest {
     String original = workspaces.read(ws, "a.txt").content();
     var launched = launches.launch(blueprint("b.txt"), 1, request(ws, "private-write-pattern"));
     awaitTerminal(launched.runId());
+    assertEquals(0, successfulWrites(launched.runId()), "模式不匹配不得产生写证据");
     assertEquals(original, workspaces.read(ws, "a.txt").content(), "模式不匹配不得写入");
   }
 
   @Test
-  void editedArgsVersionConflictWritesNothing() throws Exception {
-    String ws = workspace();
-    String original = workspaces.read(ws, "a.txt").content();
-    EXPECTED_SHA.set(workspaces.read(ws, "a.txt").sha256());
-    var launched = launches.launch(blueprint("a.txt"), 1, request(ws, "private-write-edited"));
+  void editedArgsToUnauthorizedPathWritesNothing() throws Exception {
+    String ws = workspace("index.html", "app.js", "a.txt", "b.txt", "c.txt");
+    String a = workspaces.read(ws, "a.txt").content();
+    String b = workspaces.read(ws, "b.txt").content();
+    String c = workspaces.read(ws, "c.txt").content();
+    multiFile = true;
+    TARGET_PATH.set("a.txt");
+    SHA_BY_PATH.clear();
+    SHA_BY_PATH.put("a.txt", workspaces.read(ws, "a.txt").sha256());
+    SHA_BY_PATH.put("b.txt", workspaces.read(ws, "b.txt").sha256());
+    var launched =
+        launches.launch(
+            blueprint("*.txt", List.of("a.txt", "b.txt"), List.of("a.txt", "b.txt")),
+            1,
+            request(ws, "private-write-edited-path"));
     var approval = awaitPending(launched.runId());
     String edited =
-        "{\"expectedSha256\":\""
-            + "0".repeat(64)
+        "{\"path\":\"c.txt\",\"expectedSha256\":\""
+            + workspaces.read(ws, "c.txt").sha256()
             + "\",\"content\":\"hijacked by edited args\\n\"}";
     approvals.decide(
         launched.runId(),
@@ -295,6 +357,9 @@ class PrivateWriteApprovalIntegrationTest {
         edited,
         "改参测试");
     awaitTerminal(launched.runId());
-    assertEquals(original, workspaces.read(ws, "a.txt").content(), "改参越界不得写入");
+    assertEquals(0, successfulWrites(launched.runId()), "越权改参不得产生写证据");
+    assertEquals(a, workspaces.read(ws, "a.txt").content());
+    assertEquals(b, workspaces.read(ws, "b.txt").content());
+    assertEquals(c, workspaces.read(ws, "c.txt").content());
   }
 }
