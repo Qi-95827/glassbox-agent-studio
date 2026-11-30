@@ -108,7 +108,11 @@ public class HandoffEdgeProjector {
     result.addAll(
         jdbc.query(
             "SELECT h.receiver_attempt_id AS receiver, a.attempt_no AS attempt_no,"
-                + " h.accepted_at AS accepted_at"
+                + " h.accepted_at AS accepted_at,"
+                + " (SELECT sp.run_id FROM workflow_attempts s"
+                + "   JOIN plan_nodes sn ON sn.id = s.node_id"
+                + "   JOIN workflow_plans sp ON sp.id = sn.plan_version_id"
+                + "   WHERE s.id = h.sender_attempt_id) AS source_run_id"
                 + " FROM workflow_handoffs h"
                 + " JOIN workflow_attempts a ON a.id = h.receiver_attempt_id"
                 + " JOIN plan_nodes n ON n.id = a.node_id"
@@ -120,7 +124,7 @@ public class HandoffEdgeProjector {
                     resultSet.getString("receiver"),
                     resultSet.getInt("attempt_no"),
                     "AGENT",
-                    runId,
+                    sourceRun(resultSet.getString("source_run_id"), runId),
                     resultSet.getString("accepted_at")),
             runId,
             from,
@@ -129,7 +133,11 @@ public class HandoffEdgeProjector {
     result.addAll(
         jdbc.query(
             "SELECT hc.receiver_attempt_id AS receiver, a.attempt_no AS attempt_no,"
-                + " hc.accepted_at AS accepted_at"
+                + " hc.accepted_at AS accepted_at,"
+                + " (SELECT i.source_run_id FROM workflow_check_inputs i"
+                + "   JOIN workflow_checks c ON c.id = i.check_id"
+                + "   WHERE c.id = hc.check_id AND i.dependency_node_id = hc.dependency_node_id"
+                + "   LIMIT 1) AS source_run_id"
                 + " FROM workflow_handoff_checks hc"
                 + " JOIN workflow_attempts a ON a.id = hc.receiver_attempt_id"
                 + " JOIN plan_nodes n ON n.id = a.node_id"
@@ -141,7 +149,7 @@ public class HandoffEdgeProjector {
                     resultSet.getString("receiver"),
                     resultSet.getInt("attempt_no"),
                     "SYSTEM_CHECK",
-                    runId,
+                    sourceRun(resultSet.getString("source_run_id"), runId),
                     resultSet.getString("accepted_at")),
             runId,
             from,
@@ -151,7 +159,8 @@ public class HandoffEdgeProjector {
 
   private List<Occurrence> checkOccurrences(String runId, String from, String to) {
     return jdbc.query(
-        "SELECT i.check_id AS receiver, c.attempt_no AS attempt_no, c.started_at AS started_at"
+        "SELECT i.check_id AS receiver, c.attempt_no AS attempt_no, c.started_at AS started_at,"
+            + " i.source_run_id AS source_run_id"
             + " FROM workflow_check_inputs i"
             + " JOIN workflow_checks c ON c.id = i.check_id"
             + " JOIN plan_nodes n ON n.id = c.node_id"
@@ -163,16 +172,21 @@ public class HandoffEdgeProjector {
                 resultSet.getString("receiver"),
                 resultSet.getInt("attempt_no"),
                 "SYSTEM_CHECK",
-                runId,
+                sourceRun(resultSet.getString("source_run_id"), runId),
                 resultSet.getString("started_at")),
         runId,
         from,
         to);
   }
 
+  /** 跨运行复用（父运行节点）时返回真实来源运行；缺失或历史数据回退当前运行。 */
+  private static String sourceRun(String sourceRunId, String fallback) {
+    return sourceRunId == null || sourceRunId.isBlank() ? fallback : sourceRunId;
+  }
+
   private Detail agentDetail(String runId, String from, String to, Occurrence occurrence) {
     var upstream = new LinkedHashMap<String, Object>();
-    upstream.put("sourceRunId", runId);
+    upstream.put("sourceRunId", occurrence.sourceRunId());
     upstream.put("senderAttemptId", senderAttempt(occurrence.receiverId()));
     var upstreamNotes = new ArrayList<String>();
     var toolEvidence =
@@ -243,6 +257,7 @@ public class HandoffEdgeProjector {
         jdbc.query(
             "SELECT i.source_kind AS source_kind, i.source_attempt_id AS source_attempt_id,"
                 + " i.source_check_id AS source_check_id, i.source_run_id AS source_run_id,"
+                + " i.result_sha256 AS result_sha256,"
                 + " c.status AS status, c.summary AS summary, c.attempt_no AS attempt_no"
                 + " FROM workflow_check_inputs i JOIN workflow_checks c ON c.id = i.check_id"
                 + " WHERE i.check_id = ? AND i.dependency_node_id = ?",
@@ -252,6 +267,7 @@ public class HandoffEdgeProjector {
               values.put("sourceAttemptId", resultSet.getString("source_attempt_id"));
               values.put("sourceCheckId", resultSet.getString("source_check_id"));
               values.put("sourceRunId", resultSet.getString("source_run_id"));
+              values.put("checkInputResultSha256", resultSet.getString("result_sha256"));
               return values;
             },
             occurrence.receiverId(),
