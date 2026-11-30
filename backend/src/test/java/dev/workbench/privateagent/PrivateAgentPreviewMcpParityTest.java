@@ -101,6 +101,18 @@ class PrivateAgentPreviewMcpParityTest {
   }
 
   @Test
+  void fixedServerMissingYieldsNoGrantInPreviewJustLikeRuntime() {
+    version();
+    when(provider.bindingsForOwner(any(), any())).thenReturn(List.of());
+    var view = preview();
+    assertTrue(view.granted().isEmpty(), "固定服务器不可用时预览不得装入同名替代服务器");
+    assertTrue(
+        view.cropped().stream()
+            .anyMatch(crop -> "MCP_TOOL_UNAVAILABLE".equals(crop.reasonCode())),
+        "预览必须明确标记不可用，而不是静默授予");
+  }
+
+  @Test
   void previewGrantCarriesLiveSpecDigestNotPinnedDigest() {
     version();
     var live = binding("LOW", false, "c".repeat(64));
