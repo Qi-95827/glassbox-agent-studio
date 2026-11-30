@@ -129,7 +129,8 @@ final class McpAgentTool extends ToolBase {
   private static Map<String, Object> schema(String raw) {
     if (raw == null || raw.isBlank()) return Map.of("type", "object", "properties", Map.of());
     try {
-      return JSON.readValue(raw, Map.class);
+      Map<String, Object> parsed = JSON.readValue(raw, Map.class);
+      return parsed == null ? Map.of("type", "object", "properties", Map.of()) : parsed;
     } catch (Exception e) {
       return new LinkedHashMap<>(Map.of("type", "object", "properties", Map.of()));
     }

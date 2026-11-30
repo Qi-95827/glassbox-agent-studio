@@ -76,4 +76,68 @@ class McpJsonRpcClientTest {
       server.stop(0);
     }
   }
+
+  @Test
+  void explicitNullOmittedAndNonObjectInputSchemaNormalizeToEmptyString() throws Exception {
+    var json = new ObjectMapper();
+    var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/mcp",
+        exchange -> {
+          String body =
+              new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+          var node = json.readTree(body);
+          String method = node.path("method").asText("");
+          if (!node.has("id")) {
+            exchange.sendResponseHeaders(202, -1);
+            exchange.close();
+            return;
+          }
+          String response =
+              switch (method) {
+                case "initialize" ->
+                    "{\"jsonrpc\":\"2.0\",\"id\":"
+                        + node.path("id").asLong()
+                        + ",\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}}";
+                case "tools/list" ->
+                    "{\"jsonrpc\":\"2.0\",\"id\":"
+                        + node.path("id").asLong()
+                        + ",\"result\":{\"tools\":["
+                        + "{\"name\":\"valid\",\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}},"
+                        + "{\"name\":\"explicit_null\",\"description\":\"null\",\"inputSchema\":null},"
+                        + "{\"name\":\"omitted\",\"description\":\"missing\"},"
+                        + "{\"name\":\"array_schema\",\"description\":\"bad\",\"inputSchema\":[]},"
+                        + "{\"name\":\"string_schema\",\"description\":\"bad\",\"inputSchema\":\"object\"}"
+                        + "]}}";
+                default ->
+                    "{\"jsonrpc\":\"2.0\",\"id\":"
+                        + node.path("id").asLong()
+                        + ",\"error\":{\"message\":\"unknown\"}}";
+              };
+          byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+          exchange.getResponseHeaders().add("Content-Type", "application/json");
+          exchange.sendResponseHeaders(200, bytes.length);
+          exchange.getResponseBody().write(bytes);
+          exchange.close();
+        });
+    server.start();
+    try (var client =
+        new McpJsonRpcClient(
+            new HttpMcpTransport(
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp",
+                Map.of(),
+                Duration.ofSeconds(5),
+                dev.workbench.framework.outbound.OutboundUrlGuard.allowLocalLoopback()),
+            json)) {
+      var tools = client.listTools();
+      assertEquals(5, tools.size());
+      assertEquals("{\"type\":\"object\"}", tools.get(0).inputSchemaJson());
+      assertEquals("", tools.get(1).inputSchemaJson(), "显式 JSON null 不得序列化成 \"null\"");
+      assertEquals("", tools.get(2).inputSchemaJson(), "省略 inputSchema 必须归一为空串");
+      assertEquals("", tools.get(3).inputSchemaJson(), "数组型非对象 inputSchema 必须归一为空串");
+      assertEquals("", tools.get(4).inputSchemaJson(), "字符串型非对象 inputSchema 必须归一为空串");
+    } finally {
+      server.stop(0);
+    }
+  }
 }

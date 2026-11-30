@@ -140,10 +140,25 @@ public class McpToolProvider {
       return current.isEmpty() || !current.equals(pinned.schemaSha256());
     }
 
-    /** 当前探测缓存的 schema 摘要；没有 schema 时为空串。 */
+    private static final com.fasterxml.jackson.databind.ObjectMapper SCHEMA_JSON =
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .enable(
+                com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+    /**
+     * 当前探测缓存的 schema 摘要；缺失、显式 JSON {@code null}、非对象或无法解析时均返回空串。
+     *
+     * <p>这样即使历史库中已存有 {@code "null"} 或非对象内容，也会在摘要层统一收口为空串，交由审批层禁止复用。
+     */
     public String schemaSha256() {
       String schema = tool.getInputSchemaJson();
       if (schema == null || schema.isBlank()) return "";
+      try {
+        var node = SCHEMA_JSON.readTree(schema);
+        if (node == null || !node.isObject()) return "";
+      } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+        return "";
+      }
       return dev.workbench.framework.tool.CanonicalJson.sha256(schema);
     }
 

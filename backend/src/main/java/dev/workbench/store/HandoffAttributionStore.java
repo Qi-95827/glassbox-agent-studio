@@ -10,8 +10,8 @@ import org.springframework.stereotype.Component;
  * 交接上下文归因与载荷清理凭证。
  *
  * <p>归因行在接收尝试认领的同一事务内预插：此时还没有模型调用，因此状态固定为
- * {@code ACCEPTED_NO_MODEL_CALL}，注入字符为 0。首调绑定（{@code INJECTED_FULL} 等）需要模型适配层回调，
- * 本迭代尚未接线——这一点必须在报告与接口文案中如实标注，不能把「已认领」伪装成「已注入」。
+ * {@code ACCEPTED_NO_MODEL_CALL}，注入字符为 0；首次请求交付模型适配器前按消息边界逐边绑定实际注入状态，
+ * 重复调用不会覆盖首调。
  */
 @Component
 public class HandoffAttributionStore {
@@ -128,7 +128,28 @@ public class HandoffAttributionStore {
   /** 连续命中少于此长度的碎片视为通用套话，不计入保留字符。 */
   private static final int MIN_RETAINED_RUN = 24;
 
-  /** 生产路径按依赖节点分段判定：只在自身交付区段内统计，绝不拿整份提示词搜索。 */
+  /** 生产路径按消息列表与依赖节点逐条分段判定：先按消息边界隔离，再只在自身可证交付区段内统计。 */
+  static FirstCallDecision decideFirstCall(
+      String fullText,
+      String excerpt,
+      List<String> deliveredMessages,
+      String dependencyNodeId) {
+    if (deliveredMessages == null || deliveredMessages.isEmpty())
+      return new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+    if (dependencyNodeId == null || dependencyNodeId.isBlank()) {
+      var joined = new StringBuilder();
+      for (String message : deliveredMessages) {
+        if (message != null) joined.append(message);
+        joined.append('\n');
+      }
+      return decideFirstCall(fullText, excerpt, joined.toString());
+    }
+    String section = sectionTextFromMessages(deliveredMessages, dependencyNodeId);
+    if (section == null) return new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+    return decideFirstCall(fullText, excerpt, section);
+  }
+
+  /** 生产路径按依赖节点分段判定：只在自身可证交付区段内统计，绝不拿整份提示词搜索。 */
   static FirstCallDecision decideFirstCall(
       String fullText, String excerpt, String promptText, String dependencyNodeId) {
     if (dependencyNodeId == null || dependencyNodeId.isBlank())
@@ -139,51 +160,123 @@ public class HandoffAttributionStore {
   }
 
   private static final com.fasterxml.jackson.databind.ObjectMapper PROMPT_JSON =
-      new com.fasterxml.jackson.databind.ObjectMapper();
+      new com.fasterxml.jackson.databind.ObjectMapper()
+          .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+  private static String sectionTextFromMessages(
+      List<String> deliveredMessages, String dependencyNodeId) {
+    if (deliveredMessages == null || deliveredMessages.isEmpty()) return null;
+    for (String message : deliveredMessages) {
+      String section = sectionText(message, dependencyNodeId);
+      if (section != null) return section;
+    }
+    return null;
+  }
 
   /**
    * 取该依赖在最终提示词中的独立交付区段。
    *
-   * <p>正常输入是调度器序列化的 StepInput JSON，按 {@code dependencies[].dependencyNodeId} 精确取 {@code result}；
-   * 压缩/截断导致 JSON 不可解析时按标记截取到下一个依赖标记，标记已丢失则返回 null（宁可判 0，也不跨边借用）。
+   * <p>调度器序列化的 StepInput JSON 为单行紧凑 JSON：按字面换行切分后逐行独立解析，
+   * 绝不跨消息或跨字面换行调用 {@code readTree}，防止两段不完整消息拼在一起恰好形成合法 JSON。
+   * 压缩/截断导致当前行不再是合法 JSON 时，只在当前行且当前依赖对象边界内按未闭合字符串前缀解码；
+   * 边界或尾部转义不可证、或依赖标记丢失时立即停计或返回 {@code null}（宁可判 0，也不跨边/跨消息借用）。
    */
   private static String sectionText(String promptText, String dependencyNodeId) {
     if (promptText == null || promptText.isBlank()) return null;
+    int cursor = 0;
+    int length = promptText.length();
+    while (cursor < length) {
+      int lineEnd = firstLineBreak(promptText, cursor);
+      int end = lineEnd < 0 ? length : lineEnd;
+      if (end > cursor) {
+        String section = sectionTextSingleLine(promptText.substring(cursor, end), dependencyNodeId);
+        if (section != null) return section;
+      }
+      if (lineEnd < 0) break;
+      cursor = lineEnd + 1;
+    }
+    return null;
+  }
+
+  private static String sectionTextSingleLine(String line, String dependencyNodeId) {
+    if (line == null || line.isBlank()) return null;
     try {
-      var root = PROMPT_JSON.readTree(promptText);
-      var dependencies = root.path("dependencies");
-      if (dependencies.isArray()) {
-        for (var dependency : dependencies) {
-          if (dependencyNodeId.equals(dependency.path("dependencyNodeId").asText())) {
-            var result = dependency.get("result");
-            return result == null || result.isNull() ? "" : result.asText();
+      var root = PROMPT_JSON.readTree(line);
+      if (root != null && root.isObject()) {
+        var dependencies = root.path("dependencies");
+        if (dependencies.isArray()) {
+          for (var dependency : dependencies) {
+            if (dependencyNodeId.equals(dependency.path("dependencyNodeId").asText())) {
+              var result = dependency.get("result");
+              return result == null || result.isNull() ? "" : result.asText();
+            }
           }
+          // 合法 StepInput JSON 明确不包含该依赖，直接返回 null，不再做松散文本回退。
+          return null;
         }
       }
     } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
-      // 压缩后可能不再是合法 JSON，走标记截取。
+      // 压缩/截断后当前行可能不再是合法 JSON，走当前行内对象边界回退。
     }
     String marker = "\"dependencyNodeId\":\"" + dependencyNodeId + "\"";
-    int start = promptText.indexOf(marker);
+    int start = findPropertyStart(line, marker, 0);
     if (start < 0) return null;
-    // 调度器的 StepInput JSON 是单行；回退截取绝不能越过当前行的字面换行进入下一条消息。
-    int lineEnd = firstLineBreak(promptText, start);
-    int nextMarker = promptText.indexOf("\"dependencyNodeId\":\"", start + marker.length());
-    int end = promptText.length();
-    if (lineEnd >= 0) end = Math.min(end, lineEnd);
+    int nextMarker = findPropertyStart(line, "\"dependencyNodeId\":\"", start + marker.length());
+    int end = objectEnd(line, start);
     if (nextMarker > start) end = Math.min(end, nextMarker);
-    String section = promptText.substring(start, end);
-    int resultKey = section.indexOf("\"result\":");
+    String section = line.substring(start, end);
+    int resultKey = findPropertyStart(section, "\"result\":", 0);
     if (resultKey < 0) return null;
-    int quote = section.indexOf('"', resultKey + "\"result\":".length());
-    if (quote < 0) return null;
-    String raw = section.substring(quote);
-    try {
-      return PROMPT_JSON.readValue(raw, String.class);
-    } catch (java.io.IOException failed) {
-      // 截断导致字符串未闭合：只在当前单行内解码已保留的前缀，不把后续字段/消息算进来。
-      return decodeJsonStringPrefix(raw);
+    int valuePos = resultKey + "\"result\":".length();
+    while (valuePos < section.length()
+        && (section.charAt(valuePos) == ' ' || section.charAt(valuePos) == '\t')) {
+      valuePos++;
     }
+    if (valuePos >= section.length() || section.charAt(valuePos) != '"') return null;
+    return decodeJsonStringPrefix(section.substring(valuePos));
+  }
+
+  /** 查找作为 JSON 对象属性键出现的标记（前一个非水平空白字符必须是 {@code \{} 或 {@code ,}）。 */
+  private static int findPropertyStart(String line, String token, int from) {
+    int cursor = from;
+    while (cursor < line.length()) {
+      int index = line.indexOf(token, cursor);
+      if (index < 0) return -1;
+      int prev = index - 1;
+      while (prev >= 0 && (line.charAt(prev) == ' ' || line.charAt(prev) == '\t')) prev--;
+      if (prev >= 0 && (line.charAt(prev) == '{' || line.charAt(prev) == ',')) return index;
+      cursor = index + token.length();
+    }
+    return -1;
+  }
+
+  /** 在当前单行内从对象属性起始位置扫描到该 JSON 对象的闭合右花括号；未闭合则停在行尾。 */
+  private static int objectEnd(String line, int start) {
+    int depth = 1;
+    boolean inString = false;
+    boolean escaped = false;
+    for (int index = start; index < line.length(); index++) {
+      char ch = line.charAt(index);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == '\\') {
+          escaped = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch == '"') {
+        inString = true;
+      } else if (ch == '{') {
+        depth++;
+      } else if (ch == '}') {
+        depth--;
+        if (depth == 0) return index;
+      }
+    }
+    return line.length();
   }
 
   private static int firstLineBreak(String text, int from) {
@@ -194,17 +287,23 @@ public class HandoffAttributionStore {
     return Math.min(lineFeed, carriage);
   }
 
-  /** 解码以引号开头、可能因截断未闭合的 JSON 字符串；遇到未转义引号或文本末尾停止。 */
+  /**
+   * 解码以引号开头、可能因截断未闭合的 JSON 字符串；遇到未转义引号、控制字符、文本末尾或任何不完整/非法转义时立即停止。
+   *
+   * <p>尾部孤立反斜杠（例如截断在反斜杠或换行转义中间）、不足 4 位十六进制的 Unicode 转义、
+   * 以及缺少配对低代理项的高代理项均不可证，绝不拼入解码结果，防止截断边界多算字符。
+   */
   private static String decodeJsonStringPrefix(String raw) {
     if (raw == null || raw.isEmpty() || raw.charAt(0) != '"') return "";
     var decoded = new StringBuilder();
     for (int index = 1; index < raw.length(); index++) {
       char current = raw.charAt(index);
-      if (current == '"') break;
-      if (current != '\\' || index + 1 >= raw.length()) {
+      if (current == '"' || current < 0x20) break;
+      if (current != '\\') {
         decoded.append(current);
         continue;
       }
+      if (index + 1 >= raw.length()) break;
       char escaped = raw.charAt(++index);
       switch (escaped) {
         case '"' -> decoded.append('"');
@@ -216,21 +315,43 @@ public class HandoffAttributionStore {
         case 'r' -> decoded.append('\r');
         case 't' -> decoded.append('\t');
         case 'u' -> {
-          if (index + 4 < raw.length()) {
-            try {
-              decoded.append((char) Integer.parseInt(raw.substring(index + 1, index + 5), 16));
-              index += 4;
-            } catch (NumberFormatException invalid) {
-              decoded.append("\\u");
+          int codeUnit = parseHex4(raw, index + 1);
+          if (codeUnit < 0) return decoded.toString();
+          char ch = (char) codeUnit;
+          index += 4;
+          if (Character.isHighSurrogate(ch)) {
+            if (index + 6 >= raw.length()
+                || raw.charAt(index + 1) != '\\'
+                || raw.charAt(index + 2) != 'u') {
+              return decoded.toString();
             }
+            int lowUnit = parseHex4(raw, index + 3);
+            if (lowUnit < 0 || !Character.isLowSurrogate((char) lowUnit)) {
+              return decoded.toString();
+            }
+            decoded.append(ch).append((char) lowUnit);
+            index += 6;
           } else {
-            decoded.append("\\u");
+            decoded.append(ch);
           }
         }
-        default -> decoded.append(escaped);
+        default -> {
+          return decoded.toString();
+        }
       }
     }
     return decoded.toString();
+  }
+
+  private static int parseHex4(String text, int start) {
+    if (start < 0 || start + 4 > text.length()) return -1;
+    int value = 0;
+    for (int offset = 0; offset < 4; offset++) {
+      int digit = Character.digit(text.charAt(start + offset), 16);
+      if (digit < 0) return -1;
+      value = (value << 4) | digit;
+    }
+    return value;
   }
 
   /**
@@ -344,6 +465,23 @@ public class HandoffAttributionStore {
       String modelCallId,
       String promptText,
       java.util.Map<String, String> fullTexts) {
+    return bindFirstModelCall(
+        agentId,
+        modelCallId,
+        promptText == null ? List.of() : List.of(promptText),
+        fullTexts);
+  }
+
+  /**
+   * 按消息边界逐边绑定：每条 {@code Msg} 独立成项传入，避免跨消息拼接后做 JSON 解析误归因。
+   *
+   * <p>只推进仍为 {@code ACCEPTED_NO_MODEL_CALL} 的行，重复调用不覆盖首调。
+   */
+  public int bindFirstModelCall(
+      String agentId,
+      String modelCallId,
+      List<String> deliveredMessages,
+      java.util.Map<String, String> fullTexts) {
     if (agentId == null || modelCallId == null) return 0;
     var attempts =
         jdbc.queryForList(
@@ -356,7 +494,7 @@ public class HandoffAttributionStore {
       String fullText =
           fullTexts == null ? null : fullTexts.get(row.dependencyNodeId());
       var decision =
-          decideFirstCall(fullText, row.excerptPreview(), promptText, row.dependencyNodeId());
+          decideFirstCall(fullText, row.excerptPreview(), deliveredMessages, row.dependencyNodeId());
       int injected = "INJECTED_FULL".equals(decision.status()) ? row.rawChars() : decision.injectedChars();
       updated +=
           jdbc.update(

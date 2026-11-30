@@ -34,6 +34,24 @@ public interface AgentRuntime {
    */
   default void beforeModelDelivery(String promptText) {}
 
+  /**
+   * 按消息边界保留的首次交付回调：每条 {@code Msg} 独立成项，禁止拼接后跨消息做 JSON 解析或归因。
+   *
+   * <p>默认按换行拼接退回单串重载以兼容历史测试桩；正式运行时覆写本方法并逐条消息独立判定。
+   */
+  default void beforeModelDelivery(java.util.List<String> deliveredMessages) {
+    if (deliveredMessages == null || deliveredMessages.isEmpty()) {
+      beforeModelDelivery("");
+      return;
+    }
+    var joined = new StringBuilder();
+    for (String message : deliveredMessages) {
+      if (message != null) joined.append(message);
+      joined.append('\n');
+    }
+    beforeModelDelivery(joined.toString());
+  }
+
   /** 四级上下文压缩已执行；记录分桶、等级与节省比例，不写消息正文。 */
   default void contextCompacted(ContextBreakdown breakdown) {}
 

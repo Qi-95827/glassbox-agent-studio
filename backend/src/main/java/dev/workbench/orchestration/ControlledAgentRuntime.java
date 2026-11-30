@@ -301,32 +301,39 @@ final class ControlledAgentRuntime implements AgentRuntime {
     this.handoffTexts = handoffTexts == null ? java.util.Map.of() : java.util.Map.copyOf(handoffTexts);
   }
 
-  /** 首次模型调用后按摘录命中回写交接归因；没有归因存储时静默跳过。 */
+  /** 首次模型调用后按消息边界补写交接归因；没有归因存储或首调已绑定时静默跳过。 */
   private void bindHandoffAttribution(String modelCallId, List<GlassboxModels.PromptMessage> messages) {
     if (attributions == null || modelCallId == null) return;
-    var prompt = new StringBuilder();
-    for (var message : messages) prompt.append(message.content()).append('\n');
+    var delivered = new java.util.ArrayList<String>(messages == null ? 0 : messages.size());
+    if (messages != null) {
+      for (var message : messages) delivered.add(message == null ? "" : message.content());
+    }
     try {
-      attributions.bindFirstModelCall(agentId, modelCallId, prompt.toString());
+      attributions.bindFirstModelCall(agentId, modelCallId, delivered, handoffTexts);
     } catch (RuntimeException ignored) {
       // 归因是旁路证据：写入失败不能打断模型结果与运行终态。
     }
   }
 
   /**
-   * 首次最终请求交付适配器前绑定归因：进行中、失败与被取消的首调都已真实交付模型，
+   * 首次最终请求交付适配器前按消息边界绑定归因：进行中、失败与被取消的首调都已真实交付模型，
    * 不能等流正常结束再补写。绑定存储只推进仍处于「已认领未调模型」的行，重复调用不会覆盖首调。
    */
   @Override
-  public void beforeModelDelivery(String promptText) {
+  public void beforeModelDelivery(List<String> deliveredMessages) {
     if (attributions == null) return;
     UUID callId = control.currentModelCallId(agentId);
     if (callId == null) return;
     try {
-      attributions.bindFirstModelCall(agentId, callId.toString(), promptText, handoffTexts);
+      attributions.bindFirstModelCall(agentId, callId.toString(), deliveredMessages, handoffTexts);
     } catch (RuntimeException ignored) {
       // 归因是旁路证据：写入失败不能打断模型调用。
     }
+  }
+
+  @Override
+  public void beforeModelDelivery(String promptText) {
+    beforeModelDelivery(promptText == null ? List.of() : List.of(promptText));
   }
 
   @Override

@@ -42,7 +42,7 @@ flowchart LR
    - 人工在 Gate 5.5 审批抽屉使用 `APPROVE_WITH_EDITED_ARGS` 改参后，`editedValidate` 必须重跑完整四重交集与参数校验，防止人工误改或恶意诱导越出写白名单。
 4. **MCP 实时绑定与漂移强制升危**：
    - `McpToolProvider` 优先按稳定 `serverId + toolName` 绑定（而非可变 `serverSlug`），预览接口（`PrivateAgentStudioService`）与运行期共用 `bindingsForOwner()` 实时解析。
-   - 工具禁用/删除立即裁为 `MCP_TOOL_UNAVAILABLE`；服务端重探测发生风险升危或 `schemaDrifted()` 时，强制按 `HIGH` 处理并刷新为新的实时摘要（`serverId|toolName|schemaSha256`，绝不再返回空串），触发 Gate 5.5 重新审批。
+   - 工具禁用/删除立即裁为 `MCP_TOOL_UNAVAILABLE`；服务端重探测发生风险升危或 `schemaDrifted()` 时，强制按 `HIGH` 处理并按 `serverId|toolName|schemaSha256` 刷新实时摘要，触发 Gate 5.5 重新审批；若工具缺失 schema、显式返回 JSON `null` 或非对象 schema，则 `schemaSha256()` 与 `specSha256()` 均显式返回空串，由审批层拒绝复用任何历史批准。
 
 ### 2.2 在该边界下如何兼容历史版本
 
@@ -141,7 +141,7 @@ flowchart LR
 2. **长期审计元数据先脱敏再截断（`HandoffAttributionStore`）**：
    - 认领落库 `workflow_handoff_context_attributions.excerpt_preview` 前，先对**完整上游正文**过 `JsonLeafMasker.maskAndTruncate()`（JSON 走叶子键名脱敏，纯文本自动回退 `SensitiveDataMasker` 凭据规则），再截取 ≤200 字符，避免长周期审计表留存明文凭据。
 3. **归因诚实性与逐调用载荷清理凭证**：
-   - 认领期同事务只预插 `ACCEPTED_NO_MODEL_CALL`（`model_call_id = NULL`）；首调归因前移至模型适配器交付前绑定，按 `dependencyNodeId` 隔离在单条依赖交付区段内，用后缀自动机公共子串区间并集计算保留字符（中段窗口同样计入、过滤 <24 字符碎片）；截断导致区段边界不可证或依赖标记丢失时立即停止计数，绝不跨消息/跨依赖借用，历史缺归因行诚实降级。
+   - 认领期同事务只预插 `ACCEPTED_NO_MODEL_CALL`（`model_call_id = NULL`）；首调归因前移至模型适配器交付前，按 `Msg` 消息边界与单行逐条隔离，再按 `dependencyNodeId` 定位到单条依赖交付区段，用后缀自动机公共子串区间并集计算保留字符（中段窗口同样计入、过滤 <24 字符碎片）；跨消息/跨行断开、截断导致区段边界或尾部转义序列（如孤立 `\`、不完整 `\u`）不可证、或依赖标记丢失时立即停止计数，绝不跨消息/跨依赖借用，历史缺归因行诚实降级。
    - `DataRetentionService` 在同一清理事务内按 `model_call_id` 条件删除载荷，**仅当删除行数 == 1 时**写入 `model_call_payload_purges` 凭证（事务失败回滚、重复清理幂等）。
    - 查询期严格区分四态 `payloadAvailability`：`AVAILABLE`（有载荷行）、`PAYLOAD_PURGED`（无载荷且命中逐调用凭证）、`UNAVAILABLE`（已绑定调用但无载荷也无凭证，覆盖流式进行中/失败/取消/历史未知，绝不误报清理或可用）、`NOT_APPLICABLE`（尚未调用或系统检查接收端）。
 

@@ -69,7 +69,14 @@ class ControlledModelStreamingTest {
     }
 
     private final List<String> deliveries = new ArrayList<>();
+    private final List<List<String>> deliveredMessageBatches = new ArrayList<>();
     private final List<String> order = new ArrayList<>();
+
+    @Override
+    public void beforeModelDelivery(List<String> deliveredMessages) {
+      deliveredMessageBatches.add(List.copyOf(deliveredMessages));
+      AgentRuntime.super.beforeModelDelivery(deliveredMessages);
+    }
 
     @Override
     public void beforeModelDelivery(String promptText) {
@@ -295,5 +302,34 @@ class ControlledModelStreamingTest {
         .blockLast();
     assertEquals(List.of("delivery", "stream"), runtime.order, "归因必须在适配器调用前绑定");
     assertTrue(runtime.deliveries.getFirst().contains("marker-1"), "交付文本必须包含最终请求正文");
+  }
+
+  @Test
+  void twoMessagesSplitAcrossResultColonAreDeliveredSeparatelyWithoutStitching() {
+    var runtime = new RecordingRuntime();
+    String full47 = "B".repeat(47);
+    String msg1 = "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":";
+    String msg2 = "\"" + full47 + "\"}]}";
+    var delegate =
+        streamingModel(
+            List.of(
+                chunk(
+                    ChatUsage.builder().inputTokens(5).outputTokens(2).build(),
+                    TextBlock.builder().text("ok").build())));
+
+    model(delegate, runtime)
+        .stream(
+            List.of(
+                Msg.builder().textContent(msg1).build(),
+                Msg.builder().textContent(msg2).build()),
+            List.of(),
+            null)
+        .blockLast();
+
+    assertEquals(1, runtime.deliveredMessageBatches.size());
+    assertEquals(
+        List.of(msg1, msg2),
+        runtime.deliveredMessageBatches.getFirst(),
+        "ControlledModel 必须逐条保留 Msg 边界，绝不能先拼成单串再做归因");
   }
 }

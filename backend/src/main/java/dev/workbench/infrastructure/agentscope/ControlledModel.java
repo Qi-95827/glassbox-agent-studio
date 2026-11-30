@@ -141,14 +141,18 @@ public record ControlledModel(
             }
             // 输入体积校验必须计入工具返回值：只统计正文会让超限输入直接打到供应商侧。
             StringBuilder inputText = new StringBuilder();
-            for (Msg message : effective) inputText.append(expandBlocks(message)).append('\n');
-            String deliveredPrompt = inputText.toString();
+            List<String> deliveredMessages = new ArrayList<>(effective.size());
+            for (Msg message : effective) {
+              String expanded = expandBlocks(message);
+              deliveredMessages.add(expanded);
+              inputText.append(expanded).append('\n');
+            }
             inputText.append(tools);
             runtime.verifyModelInput(inputText.toString());
             GenerateOptions constrained = constrainedOptions(options, runtime.maxOutputTokens());
             runtime.event(EventType.MODEL_STARTED, "AgentScope 开始模型调用：" + delegate.getModelName());
-            // 压缩已结束、网络调用即将发生：首调归因必须在这里绑定（失败/取消同样已真实交付）。
-            runtime.beforeModelDelivery(deliveredPrompt);
+            // 压缩已结束、网络调用即将发生：首调归因必须在这里按消息边界绑定（失败/取消同样已真实交付）。
+            runtime.beforeModelDelivery(deliveredMessages);
             AtomicReference<ChatResponse> latest = new AtomicReference<>();
             AtomicReference<ChatUsage> latestUsage = new AtomicReference<>();
             ContextBreakdown breakdown = context;

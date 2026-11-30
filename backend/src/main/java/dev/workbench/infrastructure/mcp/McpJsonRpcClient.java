@@ -39,11 +39,14 @@ public final class McpJsonRpcClient implements AutoCloseable {
       if (item == null || !item.isObject()) continue;
       String name = item.path("name").asText("");
       if (name.isBlank()) continue;
+      JsonNode schemaNode = item.path("inputSchema");
+      // 仅接收合法 JSON 对象作为工具 schema；省略、显式 JSON null 或非对象一律记为空串，避免后续生成伪造摘要。
+      String inputSchemaJson = schemaNode.isObject() ? schemaNode.toString() : "";
       tools.add(
           new McpToolDescriptor(
               name,
               item.path("description").asText(""),
-              item.path("inputSchema").toString(),
+              inputSchemaJson,
               "HIGH"));
     }
     return tools;

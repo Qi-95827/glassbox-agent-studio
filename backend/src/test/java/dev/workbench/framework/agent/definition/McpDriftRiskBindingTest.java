@@ -47,6 +47,18 @@ class McpDriftRiskBindingTest {
   }
 
   @Test
+  void explicitJsonNullAndNonObjectSchemaYieldBlankSpecDigestAndHighRisk() {
+    for (String badSchema :
+        new String[] {"null", "  null  ", "[]", "123", "\"object\"", "{broken", "{} trailing"}) {
+      var invalid = binding(badSchema, "LOW", "a".repeat(64), "LOW");
+      assertTrue(invalid.schemaSha256().isEmpty(), "非法/空值 schema 必须返回空 schemaSha256: " + badSchema);
+      assertEquals("", invalid.specSha256(), "非法/空值 schema 不得生成非空 specSha256: " + badSchema);
+      assertTrue(invalid.schemaDrifted(), "相对已固定摘要必须判为漂移: " + badSchema);
+      assertEquals("HIGH", invalid.riskLevel(), "schema 失效必须抬升到 HIGH: " + badSchema);
+    }
+  }
+
+  @Test
   void unchangedSchemaKeepsPinnedRiskAsLowerBound() {
     String schema = "{\"type\":\"object\"}";
     var binding =

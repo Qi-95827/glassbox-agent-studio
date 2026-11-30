@@ -3,6 +3,7 @@ package dev.workbench.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /** 逐边精确归因：同前缀双上游各查各的完整正文，不再用 200 字摘录互相串边。 */
@@ -130,5 +131,99 @@ class HandoffAttributionDecisionTest {
     assertEquals("INJECTED_FULL", decision.status());
     assertEquals(1234, decision.injectedChars());
     assertEquals(309, decision.estimatedTokens(), "4 字符≈1 token 向上取整");
+  }
+
+  @Test
+  void twoMessagesSplitAtResultColonNeverStitchIntoValidJson() {
+    String full47 = "B".repeat(47);
+    String msg1 = "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":";
+    String msg2 = "\"" + full47 + "\"}]}";
+
+    var byMessages =
+        HandoffAttributionStore.decideFirstCall(
+            full47, excerptOf(full47), List.of(msg1, msg2), "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", byMessages.status());
+    assertEquals(0, byMessages.injectedChars(), "按消息隔离时，下一条消息正文绝不能补全上一条消息的 result");
+
+    var byJoinedString =
+        HandoffAttributionStore.decideFirstCall(
+            full47, excerptOf(full47), msg1 + "\n" + msg2, "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", byJoinedString.status());
+    assertEquals(0, byJoinedString.injectedChars(), "即使单串按换行拼接，也不得跨行 readTree 拼出合法 JSON");
+  }
+
+  @Test
+  void trailingIncompleteEscapeStopsCountingBeforeThreshold() {
+    String fullWithSlash = "A".repeat(23) + "\\" + "Z".repeat(50);
+    String truncatedBackslash =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + "\\";
+    var slashDecision =
+        HandoffAttributionStore.decideFirstCall(
+            fullWithSlash, excerptOf(fullWithSlash), truncatedBackslash, "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", slashDecision.status());
+    assertEquals(0, slashDecision.injectedChars(), "尾部孤立反斜杠不可证，绝不能凑成第 24 个字符");
+
+    String fullWithUnicode = "A".repeat(23) + "\\u12" + "Z".repeat(50);
+    String truncatedUnicode =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + "\\u12";
+    var unicodeDecision =
+        HandoffAttributionStore.decideFirstCall(
+            fullWithUnicode, excerptOf(fullWithUnicode), truncatedUnicode, "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", unicodeDecision.status());
+    assertEquals(0, unicodeDecision.injectedChars(), "不完整 \\u 转义必须立即停计，不得输出字面 \\u");
+
+    String truncatedHighSurrogate =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + "\\uD83D";
+    var surrogateDecision =
+        HandoffAttributionStore.decideFirstCall(
+            "A".repeat(23) + "\uD83D\uDE00" + "Z".repeat(50),
+            excerptOf("A".repeat(23) + "\uD83D\uDE00"),
+            truncatedHighSurrogate,
+            "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", surrogateDecision.status());
+    assertEquals(0, surrogateDecision.injectedChars(), "缺少低代理项的悬空高代理转义必须停计");
+
+    // 完整可证的 \\ 转义应当计入第 24 个字符。
+    String completeBackslash =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + "\\\\";
+    var completeDecision =
+        HandoffAttributionStore.decideFirstCall(
+            fullWithSlash, excerptOf(fullWithSlash), completeBackslash, "node-b");
+    assertEquals("INJECTED_COMPACTED", completeDecision.status());
+    assertEquals(24, completeDecision.injectedChars());
+
+    // 24 个可证字符后跟孤立反斜杠：只计 24 个字符。
+    String twentyFourPlusTrailingSlash =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(24)
+            + "\\";
+    var twentyFourDecision =
+        HandoffAttributionStore.decideFirstCall(
+            "A".repeat(24) + "\\" + "Z".repeat(50),
+            excerptOf("A".repeat(24) + "\\"),
+            twentyFourPlusTrailingSlash,
+            "node-b");
+    assertEquals("INJECTED_COMPACTED", twentyFourDecision.status());
+    assertEquals(24, twentyFourDecision.injectedChars());
+  }
+
+  @Test
+  void nullResultNeverBorrowsFollowingFieldValueOnTruncatedLine() {
+    String full = "B".repeat(50);
+    String truncated =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":null,\"other\":\""
+            + full;
+    var decision =
+        HandoffAttributionStore.decideFirstCall(full, excerptOf(full), truncated, "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", decision.status());
+    assertEquals(0, decision.injectedChars(), "result 为 null 时不得借用同对象后续字段的字符串值");
   }
 }
