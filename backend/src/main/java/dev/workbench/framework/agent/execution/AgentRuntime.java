@@ -27,6 +27,13 @@ public interface AgentRuntime {
   /** 记录单次模型调用的完整请求与响应透视快照（脱敏后存储）。 */
   default void modelTrace(GlassboxModels.ModelCallPayload payload) {}
 
+  /**
+   * 首次最终请求即将交付模型适配器（压缩已完成、之后必然发生网络调用）。
+   *
+   * <p>归因必须在这里绑定，而不是等流正常结束后补写：失败、取消与进行中的首调也都已经真实交付。
+   */
+  default void beforeModelDelivery(String promptText) {}
+
   /** 四级上下文压缩已执行；记录分桶、等级与节省比例，不写消息正文。 */
   default void contextCompacted(ContextBreakdown breakdown) {}
 

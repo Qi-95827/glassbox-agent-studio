@@ -274,6 +274,22 @@ final class ControlledAgentRuntime implements AgentRuntime {
     }
   }
 
+  /**
+   * 首次最终请求交付适配器前绑定归因：进行中、失败与被取消的首调都已真实交付模型，
+   * 不能等流正常结束再补写。绑定存储只推进仍处于「已认领未调模型」的行，重复调用不会覆盖首调。
+   */
+  @Override
+  public void beforeModelDelivery(String promptText) {
+    if (attributions == null) return;
+    UUID callId = control.currentModelCallId(agentId);
+    if (callId == null) return;
+    try {
+      attributions.bindFirstModelCall(agentId, callId.toString(), promptText);
+    } catch (RuntimeException ignored) {
+      // 归因是旁路证据：写入失败不能打断模型调用。
+    }
+  }
+
   @Override
   public void beforeModel(ModelKind model) {
     // 每次模型调用都是新的流：清空上一轮的滞留窗口与结束原因，避免跨调用拼接出「拼错的」敏感串或错用上一轮截断标记。

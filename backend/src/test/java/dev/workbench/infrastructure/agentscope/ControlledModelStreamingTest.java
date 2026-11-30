@@ -68,6 +68,15 @@ class ControlledModelStreamingTest {
       payload = value;
     }
 
+    private final List<String> deliveries = new ArrayList<>();
+    private final List<String> order = new ArrayList<>();
+
+    @Override
+    public void beforeModelDelivery(String promptText) {
+      deliveries.add(promptText);
+      order.add("delivery");
+    }
+
     @Override
     public void assemblyResolved(AgentAssemblySnapshot.Components components) {}
 
@@ -253,5 +262,38 @@ class ControlledModelStreamingTest {
     assertEquals("供应商中断", thrown);
     // 中途失败不产生终态快照，避免把半截正文当成完整回答写入证据。
     assertEquals(null, runtime.payload);
+  }
+
+  @Test
+  void firstDeliveryIsAnnouncedBeforeTheAdapterIsCalled() {
+    var runtime = new RecordingRuntime();
+    var delegate =
+        new Model() {
+          @Override
+          public Flux<ChatResponse> stream(
+              List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+            runtime.order.add("stream");
+            return Flux.just(chunk(ChatUsage.builder().inputTokens(1).outputTokens(1).build(),
+                TextBlock.builder().text("完成").build()));
+          }
+
+          @Override
+          public String getModelName() {
+            return "delivery-stub";
+          }
+
+          @Override
+          public int getContextWindowSize() {
+            return 0;
+          }
+        };
+    model(delegate, runtime)
+        .stream(
+            List.of(Msg.builder().textContent("前置交接正文 marker-1").build()),
+            List.of(),
+            null)
+        .blockLast();
+    assertEquals(List.of("delivery", "stream"), runtime.order, "归因必须在适配器调用前绑定");
+    assertTrue(runtime.deliveries.getFirst().contains("marker-1"), "交付文本必须包含最终请求正文");
   }
 }
