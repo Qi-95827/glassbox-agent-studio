@@ -1,0 +1,215 @@
+package dev.workbench.studio;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import dev.workbench.app.WorkbenchApplication;
+import dev.workbench.studio.BlueprintModels.Budget;
+import dev.workbench.studio.BlueprintModels.Draft;
+import dev.workbench.studio.BlueprintModels.Edge;
+import dev.workbench.studio.BlueprintModels.HandoffContract;
+import dev.workbench.studio.BlueprintModels.LaunchRequest;
+import dev.workbench.studio.BlueprintModels.Node;
+import dev.workbench.studio.BlueprintModels.PublishRequest;
+import dev.workbench.store.RunRecordService;
+import dev.workbench.workspace.WorkspaceService;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * 真实工作区（非 mock 授权）下的 Glob 冲突与只读工作区分叉。
+ *
+ * <p>使用 idea 工作区（真实 git 目录）走 {@code WorkspaceAuthorizationService} 与子表物化，
+ * 拒绝路径必须 0 运行；只读运行完成后分叉，逐项核对 v2 语义。
+ */
+@SpringBootTest(
+    classes = WorkbenchApplication.class,
+    properties = {
+      "spring.datasource.url=jdbc:h2:mem:studio_workspace_launch;DB_CLOSE_DELAY=-1",
+      "workbench.workspace-root=${java.io.tmpdir}/agent-workbench-workspace-launch"
+    })
+class BlueprintWorkspaceLaunchIntegrationTest {
+  @Autowired private BlueprintService blueprints;
+  @Autowired private BlueprintLaunchService launches;
+  @Autowired private WorkspaceService workspaces;
+  @Autowired private RunRecordService runs;
+  @Autowired private dev.workbench.planning.PlanService plans;
+  @Autowired private dev.workbench.planning.RunForkService forks;
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+  @Autowired private dev.workbench.privateagent.PrivateComponentService components;
+
+  private static Node coder(String key, String writePattern) {
+    return new Node(
+        key,
+        "实现 " + key,
+        "WORKER",
+        "coder",
+        "builtin-coder",
+        null,
+        List.of(writePattern),
+        List.of(writePattern),
+        List.of(),
+        new Budget(2, 2),
+        null,
+        false,
+        0,
+        0);
+  }
+
+  private static Node reviewer(String key) {
+    return new Node(
+        key,
+        "审查 " + key,
+        "REVIEWER",
+        "reviewer",
+        "builtin-reviewer",
+        null,
+        List.of(),
+        List.of(),
+        List.of(),
+        new Budget(2, 2),
+        null,
+        false,
+        0,
+        0);
+  }
+
+  private String published(Draft draft) {
+    var created = blueprints.create(draft);
+    return blueprints.publish(created.id(), new PublishRequest(created.draftSha256())).blueprintId();
+  }
+
+  private Draft writeDraft(Node... coders) {
+    var nodes = new java.util.ArrayList<Node>(List.of(coders));
+    var edges = new java.util.ArrayList<Edge>();
+    nodes.add(reviewer("final-review"));
+    for (var coder : coders)
+      edges.add(new Edge(coder.key(), "final-review", new HandoffContract(List.of(), "复核"), false));
+    return new Draft(
+        "工作区写入蓝图", "集成测试", "WORKSPACE_WRITE_AUTHORIZED", 1, nodes, edges, List.of());
+  }
+
+  private String workspace() {
+    return workspaces
+        .createIdeaWorkspace(
+            List.of("index.html", "app.js", "a.txt", "b.txt", "c.java"))
+        .id();
+  }
+
+  private static LaunchRequest request(String workspaceId, String key) {
+    return new LaunchRequest(workspaceId, "目标", "mock", null, key, List.of(), List.of());
+  }
+
+  @Test
+  void identicalLiteralWritesAreRejectedWithZeroRuns() {
+    String ws = workspace();
+    String bp = published(writeDraft(coder("code-a", "a.txt"), coder("code-b", "a.txt")));
+    int tasksBefore = runs.tasks().size();
+    var error =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> launches.launch(bp, 1, request(ws, "ws-literal")));
+    assertEquals(422, error.getStatusCode().value());
+    assertEquals(tasksBefore, runs.tasks().size(), "冲突必须 0 运行");
+  }
+
+  @Test
+  void differentGlobsResolvingToSameFileAreRejected() {
+    String ws = workspace();
+    String bp = published(writeDraft(coder("code-a", "*.txt"), coder("code-b", "a.tx?")));
+    int tasksBefore = runs.tasks().size();
+    var error =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> launches.launch(bp, 1, request(ws, "ws-glob")));
+    assertEquals(422, error.getStatusCode().value());
+    assertEquals(tasksBefore, runs.tasks().size());
+  }
+
+  @Test
+  void writeGlobMatchingNothingIsRejected() {
+    String ws = workspace();
+    String bp = published(writeDraft(coder("code-a", "*.kt")));
+    var error =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> launches.launch(bp, 1, request(ws, "ws-empty")));
+    assertEquals(422, error.getStatusCode().value());
+  }
+
+  @Test
+  void disjointWritesAcceptedAndReadOnlyRunCanBeForked() throws Exception {
+    String ws = workspace();
+    String writeBlueprint =
+        published(writeDraft(coder("code-a", "a.txt"), coder("code-b", "*.java")));
+    var accepted = launches.launch(writeBlueprint, 1, request(ws, "ws-disjoint"));
+    assertNotNull(accepted.runId(), "不相交写集必须放行");
+    var plan = plans.workflowPlan(accepted.runId());
+    assertEquals(1, plan.maxAttempts());
+
+    // 只读运行用于分叉：不触发写审批与工作区覆盖守卫。
+    var agent =
+        components.publishAgent(
+            components
+                .createAgent(
+                    new dev.workbench.privateagent.PrivateComponentModels.AgentRequest(
+                        "只读分析 Agent", "读取授权文件", "分析授权文件",
+                        "列出已读文件与待验证项", "ANALYST", true, "mock",
+                        List.of(), List.of(), "FIXED", "v2",
+                        List.of("WORKSPACE_READ"), List.of(),
+                        new dev.workbench.privateagent.PrivateComponentModels.BudgetSpec(2, 2),
+                        java.util.Map.of()))
+                .id());
+    var readNode =
+        new Node(
+            "inspect", "只读分析", "WORKER", "private", "pa-" + agent.id(), 1,
+            List.of("a.txt"), List.of(), List.of(), new Budget(2, 2), null, false, 0, 0);
+    String readBlueprint =
+        published(
+            new Draft(
+                "只读蓝图", "集成测试", "WORKSPACE_READ_ONLY", 2,
+                List.of(readNode), List.of(), List.of()));
+    var readRun = launches.launch(readBlueprint, 1, request(ws, "ws-read"));
+    awaitTerminal(readRun.runId());
+    assertEquals("COMPLETED", runs.run(readRun.runId()).get("STATUS"));
+
+    var forked =
+        forks.fork(
+            readRun.runId(),
+            new dev.workbench.planning.RunForkService.Request(null, null, null, null, null));
+    var child = plans.workflowPlan(forked.runId());
+    assertEquals(plans.workflowPlan(readRun.runId()).scope(), child.scope());
+    assertEquals(2, child.maxAttempts(), "分叉必须保留尝试上限");
+    Integer parentOverrides =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM plan_nodes WHERE run_id = ? AND model_override_json IS NOT NULL",
+            Integer.class,
+            readRun.runId());
+    Integer childOverrides =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM plan_nodes WHERE run_id = ? AND model_override_json IS NOT NULL",
+            Integer.class,
+            forked.runId());
+    assertEquals(parentOverrides, childOverrides, "分叉必须保留节点模型覆盖");
+    var inspect =
+        plans.find(forked.runId()).stream()
+            .filter(node -> "inspect".equals(node.key()))
+            .findFirst()
+            .orElseThrow();
+    assertTrue((inspect.budget() == null || inspect.budget().maxModelCalls() == 2));
+  }
+
+  private void awaitTerminal(String runId) throws InterruptedException {
+    for (int attempt = 0; attempt < 200; attempt++) {
+      String status = String.valueOf(runs.run(runId).get("STATUS"));
+      if (!status.equals("PENDING") && !status.equals("QUEUED") && !status.equals("RUNNING"))
+        return;
+      Thread.sleep(100);
+    }
+  }
+}
