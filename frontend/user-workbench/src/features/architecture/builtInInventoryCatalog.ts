@@ -1530,7 +1530,7 @@ export const MIGRATION_MILESTONES: MigrationMilestoneItem[] = [
     keyTables: [
       'plan_revision_edges',
       'tool_approval_requests',
-      'agent_memories',
+      'memory_records',
       'user_mcp_servers',
       'user_mcp_tools'
     ],
@@ -1550,7 +1550,7 @@ export const MIGRATION_MILESTONES: MigrationMilestoneItem[] = [
       'en-US': 'Eval Lab, Hybrid RAG, Forks, OTel & Iterations'
     },
     keyTables: [
-      'eval_runs',
+      'eval_lab_runs',
       'knowledge_chunks',
       'run_forks',
       'external_trace_runs',
@@ -1572,8 +1572,8 @@ export const MIGRATION_MILESTONES: MigrationMilestoneItem[] = [
     },
     keyTables: [
       'private_tool_secret_versions',
-      'tool_approval_requests(+2列)',
-      'private_agent_versions(+5列)'
+      'tool_approval_requests',
+      'private_agent_versions'
     ],
     governanceHighlights: {
       'zh-CN': '新增 spec_protocol、revoked_at 与 tool_spec_sha256 / final_args_sha256 双摘要列。',
@@ -1593,7 +1593,9 @@ export const MIGRATION_MILESTONES: MigrationMilestoneItem[] = [
     keyTables: [
       'workflow_blueprints',
       'workflow_blueprint_versions',
-      'workflow_blueprint_nodes/edges/revision_edges',
+      'workflow_blueprint_nodes',
+      'workflow_blueprint_edges',
+      'workflow_blueprint_revision_edges',
       'plan_edge_contracts',
       'workflow_blueprint_launches'
     ],

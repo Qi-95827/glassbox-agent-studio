@@ -32,7 +32,7 @@ flowchart LR
 
 1. **五处消费同一份不可变服务端契约**：
    - 核心载体：`dev.workbench.framework.tool.EffectiveToolGrant`（含 `exposedName`、`kind`、`sourceKind`、`sourceId`、`sourceVersion`、`specSha256`、`effect`、`minimumRiskLevel`、`allowedPaths`、`allowedExtensions`）。
-   - 解析入口：`PrivateToolGrants.resolve(role, specs, readPaths, writePaths)` 是预览接口、装配快照、工具注册、`beforeTool` 与 Gate 5.5 共用的**唯一裁定入口**，彻底杜绝「页面预览说禁止，运行期却放行」。
+   - 解析入口：`PrivateToolGrants.resolve(role, specs, readPaths, writePaths)` 是预览接口、装配快照、工具注册与 Gate 5.5 共用的**唯一裁定入口**；`beforeTool` 只按装配记录复核工具类型/版本并通过 `authorization.requireCurrent(taskId)` 校验当前任务授权，不重复解析授予。
 2. **角色硬矩阵（服务端二次强制，忽略前端伪造降级）**：
    - `REVIEWER`：禁止一切写入与 L2 HTTP；独立审查节点还必须同时满足 `workspaceRead == false`（`PlanExecutionGuard`）。
    - `ANALYST`：禁止写入、禁止 `HIGH` 风险及全部写方法 HTTP（仅允许 `LOW` 只读 `GET`）。
@@ -42,7 +42,7 @@ flowchart LR
    - 人工在 Gate 5.5 审批抽屉使用 `APPROVE_WITH_EDITED_ARGS` 改参后，`editedValidate` 必须重跑完整四重交集与参数校验，防止人工误改或恶意诱导越出写白名单。
 4. **MCP 实时绑定与漂移强制升危**：
    - `McpToolProvider` 优先按稳定 `serverId + toolName` 绑定（而非可变 `serverSlug`），预览接口（`PrivateAgentStudioService`）与运行期共用 `bindingsForOwner()` 实时解析。
-   - 工具禁用/删除立即裁为 `MCP_TOOL_UNAVAILABLE`；服务端重探测发生风险升危或 `schemaDrifted()` 时，强制按 `HIGH` 处理并置空/刷新摘要，触发 Gate 5.5 重新审批。
+   - 工具禁用/删除立即裁为 `MCP_TOOL_UNAVAILABLE`；服务端重探测发生风险升危或 `schemaDrifted()` 时，强制按 `HIGH` 处理并刷新为新的实时摘要（`serverId|toolName|schemaSha256`，绝不再返回空串），触发 Gate 5.5 重新审批。
 
 ### 2.2 在该边界下如何兼容历史版本
 
@@ -96,13 +96,13 @@ flowchart LR
    - `private_tool_secret_versions` 维护不可复用递增版本号与 `revoked_at` 撤销时间戳。
    - 单机进程按 `toolId` 分配 `ReentrantReadWriteLock`：
      - **轮换持写锁覆盖事务提交**：写锁在 `TransactionTemplate` **外层**获取，事务内原子完成「撤销旧有效凭据 + 写入新凭据 + 发布引用新凭据与新 `specSha256` 的工具版本」，直到提交或回滚彻底完成后才在 `finally` 释放写锁（避免 `@Transactional` 代理在释放锁之后才提交的经典竞态）。
-     - **发送持限时读锁**：`HttpPrivateToolAdapter` 用 `readLock.tryLock(waitNanos, NANOSECONDS)` 把等锁耗时计入单调总截止时间；持锁期间校验 `requireLive()`、解密并发送，**网络调用全程不持有数据库事务**。因此：先拿到读锁的在途请求保留原结果；轮换提交后恢复的旧运行立即命中 `CREDENTIAL_VERSION_REVOKED` 且 0 请求发出；轮换事务回滚则旧授权不受影响。
+     - **发送持限时读锁**：`HttpPrivateToolAdapter` 用 `readLock.tryLock(waitNanos, NANOSECONDS)` 把等锁耗时计入单调总截止时间；持锁期间校验 `requireLive()`；凭据解密进一步延后到网络拦截器完成 `verifyOrigin()` 与真实对端核验之后（由 `Supplier` 懒加载并缓存），**网络调用全程不持有数据库事务**。因此：先拿到读锁的在途请求保留原结果；轮换提交后恢复的旧运行立即命中 `CREDENTIAL_VERSION_REVOKED` 且 0 请求发出；轮换事务回滚则旧授权不受影响。
 
 ### 4.2 在该边界下如何兼容历史审批单
 
 | 历史场景 | 潜在冲突 | 兼容设计 |
 |---|---|---|
-| **升级前 `V8` 遗留的历史审批单两列摘要均为 `NULL`** | 如果一刀切要求所有审批行 `tool_spec_sha256` 与 `final_args_sha256` 非空，升级前后进行中的 V1 内置工具运行将无法复用已有批准 | **双向严格判别（`ToolApprovalService.specMatches` & `finalArgsMatches`）**：仅当「当前请求为 V1（无规格摘要）且历史库行也无规格摘要」时才允许继续复用；**只要任一侧携带摘要（所有 V2 私有工具、L2 HTTP、MCP）而另一侧为空或不等，一律拒绝复用并重建审批** |
+| **升级前 `V8` 遗留的历史审批单两列摘要均为 `NULL`** | 如果一刀切要求所有审批行 `tool_spec_sha256` 与 `final_args_sha256` 非空，升级前后进行中的 V1 内置工具运行将无法复用已有批准 | **双向严格判别（`ToolApprovalService.specMatches` & `finalArgsMatches`）**：仅当「当前请求为 V1 内置工具（无规格摘要）且历史库行也无规格摘要」时才允许继续复用；**MCP 与私有工具即使两侧都为空摘要也一律拒绝复用**，任一侧携带摘要而另一侧为空或不等同样拒绝并重建审批 |
 | **历史调用方仍传 `maskedSummary` 参数** | 直接改签名会破坏旧接口与测试调用 | 保留方法签名参数 `ignoredClientSummary`，服务端内部忽略并强制由真实凭据生成掩码，实现零破坏安全升级 |
 
 ---

@@ -155,9 +155,9 @@ export const SAFETY_MAIN_TOPICS: SafetyArchitectureTopicMeta[] = [
         tone: 'green',
         intent: {
           'zh-CN':
-            '声明 ≠ 授权：预览、装配快照、工具注册、beforeTool 与 Gate 5.5 共用 EffectiveToolGrant；写工具严格取节点写集四重交集，MCP 实时绑定防漂移。',
+            '声明 ≠ 授权：预览、装配快照、工具注册与 Gate 5.5 共用 EffectiveToolGrant；beforeTool 只按装配记录复核工具类型/版本并校验当前任务授权，不替代授予解析。写工具严格取节点写集四重交集，MCP 实时绑定防漂移。',
           'en-US':
-            'Declaration is never a grant: preview, assembly, registration, beforeTool, and Gate 5.5 share EffectiveToolGrant; writes enforce a 4-way path intersection and live MCP admission.'
+            'Declaration is never a grant: preview, assembly, registration, and Gate 5.5 share EffectiveToolGrant; beforeTool only rechecks assembled tool kind/version and current task authorization, not a second grant resolution. Writes enforce a 4-way path intersection and live MCP admission.'
         },
         codeRefs: [
           'EffectiveToolGrant.java',
