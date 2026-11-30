@@ -40,6 +40,7 @@ class BlueprintLaunchIntegrationTest {
   @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
   private dev.workbench.modelconnection.ModelConnectionService connectionService;
   @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+  @Autowired private dev.workbench.delivery.HandoffEdgeProjector handoffs;
 
   private static Node analyst() {
     return new Node(
@@ -287,6 +288,44 @@ class BlueprintLaunchIntegrationTest {
     assertTrue(
         String.valueOf(limit.get("MODEL_PRICE_VERSIONS_JSON")).contains(priceId),
         "逐模型价格版本必须写入账本");
+  }
+
+  @Test
+  void missingAttributionDegradesToLegacyEstimateOnly() throws Exception {
+    var analyze =
+        new Node(
+            "analyze", "分析节点", "WORKER", "analyst", "builtin-analyst", null,
+            List.of(), List.of(), List.of(), new Budget(2, 2), null, false, 0, 0);
+    var review =
+        new Node(
+            "review", "审查节点", "REVIEWER", "reviewer", "builtin-reviewer", null,
+            List.of(), List.of(), List.of(), new Budget(2, 2),
+            new dev.workbench.studio.BlueprintModels.ModelOverride("mock", null), false, 0, 0);
+    var created =
+        blueprints.create(
+            new Draft(
+                "历史归因蓝图", "集成测试", "TEXT_ONLY", 1,
+                List.of(analyze, review),
+                List.of(new Edge("analyze", "review", new HandoffContract(List.of(), "复核"), false)),
+                List.of()));
+    String blueprintId =
+        blueprints.publish(created.id(), new PublishRequest(created.draftSha256())).blueprintId();
+    var launched = launches.launch(blueprintId, 1, request("legacy-attribution-1", "目标"));
+    awaitStatus(launched.runId(), "COMPLETED");
+    var nodes = plans.find(launched.runId());
+    String from = nodes.stream().filter(node -> "analyze".equals(node.key())).findFirst().orElseThrow().id().toString();
+    String to = nodes.stream().filter(node -> "review".equals(node.key())).findFirst().orElseThrow().id().toString();
+    // 模拟历史运行：交接回执存在，但升级前没有写入上下文归因行。
+    jdbc.update(
+        "DELETE FROM workflow_handoff_context_attributions WHERE run_id = ?", launched.runId());
+    var occurrence = handoffs.occurrences(launched.runId(), from, to).getFirst();
+    var detail =
+        handoffs.detail(launched.runId(), from, to, "AGENT", occurrence.receiverId());
+    assertEquals("LEGACY_ESTIMATE_ONLY", detail.receiver().values().get("attribution"));
+    assertEquals("NOT_APPLICABLE", detail.receiver().values().get("payloadAvailability"));
+    assertTrue(
+        detail.receiver().notes().stream().anyMatch(note -> note.contains("历史运行缺少上下文归因行")),
+        "历史降级必须显式说明：" + detail.receiver().notes());
   }
 
   @Test
