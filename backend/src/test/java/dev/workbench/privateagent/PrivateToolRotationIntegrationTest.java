@@ -32,6 +32,114 @@ class PrivateToolRotationIntegrationTest {
   @Autowired private PrivateToolConfigService tools;
   @Autowired private PrivateToolSecretService secrets;
   @Autowired private JdbcTemplate jdbc;
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  private dev.workbench.persistence.repository.PrivateToolVersionRepository toolVersions;
+
+  private dev.workbench.framework.tool.PrivateToolSpec httpSpec(String toolId, int secretVersion) {
+    return dev.workbench.framework.tool.PrivateToolSpec.parse(
+        new com.fasterxml.jackson.databind.ObjectMapper(),
+        toolId,
+        "轮换工具",
+        "测试轮换",
+        "HTTP",
+        dev.workbench.framework.tool.PrivateToolSpec.PROTOCOL_V2,
+        "HIGH",
+        "[]",
+        CONFIG,
+        secretVersion);
+  }
+
+  @Test
+  void revokedSecretBlocksDeliveryBeforeAnyHttpRequest() throws Exception {
+    var created =
+        tools.createTool(
+            new PrivateComponentModels.ToolRequest(
+                "撤销工具", "测试撤销", "HTTP", List.of(), "v2", "HIGH", CONFIG, secret("one"), null));
+    String id = created.id();
+    tools.publishTool(id);
+    int revoked = ((Number) jdbc.queryForObject(
+                "SELECT secret_version FROM private_tool_versions WHERE tool_id = ?",
+                Object.class,
+                id))
+            .intValue();
+    tools.rotateSecret(id, secret("two"), null);
+
+    var guard = org.mockito.Mockito.mock(dev.workbench.framework.outbound.ToolHttpRequestGuard.class);
+    var client = org.mockito.Mockito.mock(dev.workbench.framework.outbound.PinnedOutboundHttpClient.class);
+    org.mockito.Mockito.when(
+            guard.validate(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong()))
+        .thenReturn(org.mockito.Mockito.mock(dev.workbench.framework.outbound.ValidatedTarget.class));
+    var adapter =
+        new dev.workbench.infrastructure.agentscope.HttpPrivateToolAdapter(
+            guard,
+            client,
+            secrets,
+            org.mockito.Mockito.mock(
+                dev.workbench.persistence.repository.PrivateToolVersionRepository.class),
+            new com.fasterxml.jackson.databind.ObjectMapper());
+    var spec = httpSpec(id, revoked);
+    var grant =
+        new dev.workbench.framework.tool.EffectiveToolGrant(
+            "http_private",
+            dev.workbench.domain.ToolKind.PRIVATE_HTTP,
+            dev.workbench.framework.tool.EffectiveToolGrant.SOURCE_PRIVATE,
+            id,
+            1,
+            spec.specSha256(),
+            dev.workbench.framework.tool.ToolEffect.READ_ONLY,
+            dev.workbench.framework.tool.ToolRiskLevel.HIGH,
+            List.of(),
+            List.of());
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            adapter.execute(
+                grant,
+                spec,
+                Map.of("pathParams", "{}", "query", "{}"),
+                () -> {}));
+    org.mockito.Mockito.verify(client, org.mockito.Mockito.never())
+        .send(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void rotationRollbackKeepsOldSecretAndVersion() {
+    var created =
+        tools.createTool(
+            new PrivateComponentModels.ToolRequest(
+                "回滚工具", "测试回滚", "HTTP", List.of(), "v2", "HIGH", CONFIG, secret("one"), null));
+    String id = created.id();
+    tools.publishTool(id);
+    int versionBefore = ((Number) jdbc.queryForObject(
+                "SELECT secret_version FROM private_tool_versions WHERE tool_id = ?",
+                Object.class,
+                id))
+            .intValue();
+    org.mockito.Mockito.doThrow(new IllegalStateException("强制发布失败"))
+        .when(toolVersions)
+        .saveAndFlush(org.mockito.ArgumentMatchers.any());
+    try {
+      assertThrows(RuntimeException.class, () -> tools.rotateSecret(id, secret("two"), null));
+    } finally {
+      org.mockito.Mockito.reset(toolVersions);
+    }
+    secrets.requireLive(id, versionBefore);
+    assertEquals(
+        1,
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM private_tool_versions WHERE tool_id = ?", Integer.class, id),
+        "回滚后不得留下新版本");
+    assertEquals(
+        1,
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM private_tool_secret_versions WHERE tool_id = ?",
+            Integer.class,
+            id),
+        "回滚后不得留下新凭据版本");
+  }
 
   private static String secret(String token) {
     return "{\"headers\":{\"Authorization\":\"Bearer " + token + "\"}}";
