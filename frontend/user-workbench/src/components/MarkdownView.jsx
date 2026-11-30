@@ -3,7 +3,7 @@ import { Box, Divider, Stack, Typography } from '@mui/material';
 import { googleTokens } from '../theme/googleTheme';
 
 /**
- * 安全的轻量 Markdown 渲染器（纯 React 节点，严禁使用 dangerouslySetInnerHTML）。
+ * 安全的轻量 Markdown 渲染器（纯 React 节点，严禁注入原始 HTML）。
  *
  * 支持标题（# ~ ####）、分割线（---）、围栏代码块（```）、无序/有序列表、
  * 行内代码（`code`）与加粗（**bold**），适配 Agent 输出与交接正文。
