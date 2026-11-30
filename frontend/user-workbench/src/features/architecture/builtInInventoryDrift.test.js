@@ -50,15 +50,11 @@ describe('Built-in internals & safety catalog source-truth drift guard', () => {
 
   it('lists only real physical tables present in both H2 and PG migration scripts', () => {
     const tableNames = dir => {
-      const files = fs
-        .readdirSync(path.join(REPO_ROOT, dir))
-        .filter(name => name.endsWith('.sql'));
+      const files = fs.readdirSync(path.join(REPO_ROOT, dir)).filter(name => name.endsWith('.sql'));
       const names = new Set();
       for (const file of files) {
         const sql = fs.readFileSync(path.join(REPO_ROOT, dir, file), 'utf8');
-        for (const match of sql.matchAll(
-          /CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([A-Za-z0-9_]+)/gi
-        )) {
+        for (const match of sql.matchAll(/CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([A-Za-z0-9_]+)/gi)) {
           names.add(match[1].toLowerCase());
         }
       }
@@ -68,9 +64,7 @@ describe('Built-in internals & safety catalog source-truth drift guard', () => {
     const pg = tableNames('backend/src/main/resources/db/migration-pg');
     for (const milestone of MIGRATION_MILESTONES) {
       for (const table of milestone.keyTables) {
-        expect(table, `non-physical table name in ${milestone.id}`).toMatch(
-          /^[a-z][a-z0-9_]*$/
-        );
+        expect(table, `non-physical table name in ${milestone.id}`).toMatch(/^[a-z][a-z0-9_]*$/);
         expect(h2.has(table), `${milestone.id} table ${table} missing in H2`).toBe(true);
         expect(pg.has(table), `${milestone.id} table ${table} missing in PG`).toBe(true);
       }

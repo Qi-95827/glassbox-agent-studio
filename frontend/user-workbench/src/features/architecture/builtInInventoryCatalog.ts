@@ -1570,11 +1570,7 @@ export const MIGRATION_MILESTONES: MigrationMilestoneItem[] = [
       'zh-CN': 'V7-1 · 私有 Agent v2、凭据版本撤销与审批双摘要',
       'en-US': 'V7-1 · Private Agent v2, Secret Rotation & Dual Digests'
     },
-    keyTables: [
-      'private_tool_secret_versions',
-      'tool_approval_requests',
-      'private_agent_versions'
-    ],
+    keyTables: ['private_tool_secret_versions', 'tool_approval_requests', 'private_agent_versions'],
     governanceHighlights: {
       'zh-CN': '新增 spec_protocol、revoked_at 与 tool_spec_sha256 / final_args_sha256 双摘要列。',
       'en-US':
