@@ -207,7 +207,18 @@ class WorkflowScheduler {
     } catch (ModelRateLimitException e) {
       stop(runId, task, activeAgents, control, StopCause.MODEL_RATE_LIMIT, "模型请求被限流拒绝，当前节点无法继续自动重试。");
     } catch (UncertainToolEffectException e) {
-      stop(runId, task, activeAgents, control, StopCause.TOOL_EFFECT_UNKNOWN, "工具写入结果未知，请先核对工作区状态。");
+      // 凭据版本在发送前被撤销属于确定未发送：必须保留真实原因，不能退化成「写入结果未知」。
+      if (credentialRevoked(e)) {
+        stop(
+            runId,
+            task,
+            activeAgents,
+            control,
+            StopCause.UNCLASSIFIED_FAILURE,
+            "工作流执行被拒绝：凭据版本已撤销，本次调用未发送。");
+      } else {
+        stop(runId, task, activeAgents, control, StopCause.TOOL_EFFECT_UNKNOWN, "工具写入结果未知，请先核对工作区状态。");
+      }
     } catch (StaleEvidenceException e) {
       stop(runId, task, activeAgents, control, StopCause.CHECK_FAILED, e.getMessage());
     } catch (IllegalArgumentException | IllegalStateException e) {
@@ -689,6 +700,19 @@ class WorkflowScheduler {
     // 交给执行器的是完整正文；摘要与截断只发生在落库与页面展示层。
     return agent.execute(request);
   }
+  /** 因写效果被包装成「结果未知」时，仍要识别发送前就已确定的凭据撤销。 */
+  private static boolean credentialRevoked(Throwable error) {
+    Throwable cursor = error;
+    for (int depth = 0; cursor != null && depth < 8; depth++, cursor = cursor.getCause()) {
+      if (cursor
+          instanceof
+          dev.workbench.privateagent.PrivateToolSecretService.CredentialVersionRevoked) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private void stop(
       String runId,
       TaskDefinition task,

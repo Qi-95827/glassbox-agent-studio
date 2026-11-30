@@ -562,9 +562,27 @@ public final class ToolGateway {
 
   private RuntimeException recordFailure(
       ToolEffect effect, boolean actionStarted, RuntimeException error) {
+    // 凭据在发送前被撤销属于「确定未发送」：不能包装成写入结果未知，否则真实错误码被吞掉。
+    boolean credentialBlocked = false;
+    Throwable cursor = error;
+    for (int depth = 0; cursor != null && depth < 8; depth++, cursor = cursor.getCause()) {
+      if (cursor
+          instanceof
+          dev.workbench.privateagent.PrivateToolSecretService.CredentialVersionRevoked) {
+        credentialBlocked = true;
+        break;
+      }
+      String message = cursor.getMessage();
+      if (message != null
+          && (message.contains("凭据版本") || message.contains("未发送") || message.contains("已撤销"))) {
+        credentialBlocked = true;
+        break;
+      }
+    }
     RuntimeException recorded =
         effect == ToolEffect.WRITE
                 && actionStarted
+                && !credentialBlocked
                 && !(error instanceof UncertainToolEffectException)
             ? new UncertainToolEffectException(error)
             : error;

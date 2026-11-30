@@ -3,6 +3,7 @@ package dev.workbench.privateagent;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.workbench.app.WorkbenchApplication;
 import java.util.List;
@@ -91,14 +92,19 @@ class PrivateToolRotationIntegrationTest {
             dev.workbench.framework.tool.ToolRiskLevel.HIGH,
             List.of(),
             List.of());
-    assertThrows(
-        RuntimeException.class,
-        () ->
-            adapter.execute(
-                grant,
-                spec,
-                Map.of("pathParams", "{}", "query", "{}"),
-                () -> {}));
+    var revokedError =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                adapter.execute(
+                    grant,
+                    spec,
+                    Map.of("pathParams", "{}", "query", "{}"),
+                    () -> {}));
+    assertTrue(
+        String.valueOf(revokedError.getMessage()).contains("撤销")
+            || String.valueOf(revokedError.getMessage()).contains("未发送"),
+        "拒绝必须返回凭据撤销原因：" + revokedError.getMessage());
     org.mockito.Mockito.verify(client, org.mockito.Mockito.never())
         .send(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
