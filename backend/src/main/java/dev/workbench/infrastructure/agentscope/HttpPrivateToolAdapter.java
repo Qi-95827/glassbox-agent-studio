@@ -156,11 +156,13 @@ public class HttpPrivateToolAdapter {
       }
       if (!locked) throw new IllegalStateException("受控 HTTP 调用在总时限内未取得凭据锁，本次未发送。");
       // 读锁从「校验凭据版本」一直持有到发送结束：轮换提交后的发送一定看到撤销。
+      // 读锁从「校验凭据版本」一直持到发送结束：轮换提交后的发送一定看到撤销。
       secrets.requireLive(grant.sourceId(), spec.secretVersion());
-      Map<String, String> credentialHeaders = secrets.headers(grant.sourceId(), spec.secretVersion());
-      requireHttpsForCredentials(spec, credentialHeaders);
+      // 发送前只做「是否携密」的二次 HTTPS 校验，不解密；解密延后到客户端对端核验通过之后。
+      requireHttpsForCredentials(spec, spec.secretVersion() != null);
       long remaining = deadline - System.nanoTime();
       if (remaining <= 0) throw new IllegalStateException("受控 HTTP 调用已超过总时限。");
+      var lazyHeaders = new java.util.concurrent.atomic.AtomicReference<Map<String, String>>();
       var outcome =
           client.send(
               target,
@@ -168,9 +170,17 @@ public class HttpPrivateToolAdapter {
               spec.http().method(),
               body,
               Duration.ofNanos(remaining),
-              () -> credentialHeaders);
+              () -> {
+                var cached = lazyHeaders.get();
+                if (cached != null) return cached;
+                var loaded = secrets.headers(grant.sourceId(), spec.secretVersion());
+                lazyHeaders.compareAndSet(null, loaded);
+                return lazyHeaders.get();
+              });
       if (outcome.bodyOverLimit())
         throw new IllegalStateException("响应超过工具声明的上限，已中止并丢弃正文。");
+      Map<String, String> credentialHeaders =
+          lazyHeaders.get() == null ? Map.of() : lazyHeaders.get();
       return render(outcome.status(), redactCredentials(outcome.body(), credentialHeaders));
     } catch (PinnedOutboundHttpClient.SendFailure failure) {
       throw new IllegalStateException(message(failure.code()), failure);
@@ -186,8 +196,8 @@ public class HttpPrivateToolAdapter {
    *
    * <p>历史 v1 规格可能早于该校验落库；这里在发送前再次拦截，保证明文目标收到 0 个请求。
    */
-  static void requireHttpsForCredentials(PrivateToolSpec spec, Map<String, String> credentialHeaders) {
-    if (credentialHeaders == null || credentialHeaders.isEmpty()) return;
+  static void requireHttpsForCredentials(PrivateToolSpec spec, boolean secretConfigured) {
+    if (!secretConfigured) return;
     String origin = spec.http() == null ? "" : spec.http().origin();
     if (!origin.startsWith("https://"))
       throw new IllegalStateException("携密 HTTP 调用必须使用 https 目标，本次未发送。");

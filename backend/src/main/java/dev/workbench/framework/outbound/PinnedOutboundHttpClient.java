@@ -73,7 +73,7 @@ public final class PinnedOutboundHttpClient {
   public static final class SendFailure extends IOException {
     private final String code;
 
-    SendFailure(String code, String message) {
+    public SendFailure(String code, String message) {
       super(message);
       this.code = code;
     }

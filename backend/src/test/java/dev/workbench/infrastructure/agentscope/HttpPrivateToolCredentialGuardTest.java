@@ -49,13 +49,10 @@ class HttpPrivateToolCredentialGuardTest {
     var plaintext = spec("http://api.example.com", null);
     assertThrows(
         IllegalStateException.class,
-        () ->
-            HttpPrivateToolAdapter.requireHttpsForCredentials(
-                plaintext, Map.of("Authorization", "Bearer sk-live")));
+        () -> HttpPrivateToolAdapter.requireHttpsForCredentials(plaintext, true));
     var secure = spec("https://api.example.com", 1);
-    HttpPrivateToolAdapter.requireHttpsForCredentials(
-        secure, Map.of("Authorization", "Bearer sk-live"));
-    HttpPrivateToolAdapter.requireHttpsForCredentials(plaintext, Map.of());
+    HttpPrivateToolAdapter.requireHttpsForCredentials(secure, true);
+    HttpPrivateToolAdapter.requireHttpsForCredentials(plaintext, false);
   }
 
   @Test
