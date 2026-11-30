@@ -149,6 +149,41 @@ final class ExecutionNodeDetailProjector {
   }
 
   /**
+   * 按**指定尝试**投影工具漏斗（交接三列的双端对照入口）。
+   *
+   * <p>没有该尝试的装配快照时返回 {@code null}，让调用方显式标注「无装配证据」，绝不回退到最近一次尝试。
+   */
+  ExecutionViewService.ToolFunnelView attemptToolFunnel(
+      String runId, String nodeIdText, String attemptIdText) {
+    ownership.requireRun(runId);
+    runs.runSnapshot(runId);
+    UUID nodeId = parseUuid(nodeIdText, "节点标识格式无效");
+    UUID attemptId = parseUuid(attemptIdText, "尝试标识格式无效");
+    var nodes = plans.find(runId);
+    var node =
+        nodes.stream()
+            .filter(candidate -> candidate.id().equals(nodeId))
+            .findFirst()
+            .orElseThrow(() -> new IllegalArgumentException("节点不属于该运行。"));
+    var attempt =
+        workflows.workflowAttempts(runId).stream()
+            .filter(candidate -> candidate.id().equals(attemptId))
+            .filter(candidate -> candidate.nodeId().equals(nodeId))
+            .findFirst()
+            .orElseThrow(() -> new IllegalArgumentException("尝试不属于该节点。"));
+    var assemblies = agents.agentAssemblies(runId);
+    var snapshot =
+        assemblies.stream()
+            .filter(recorded -> recorded.agentId().equals(attempt.agentId()))
+            .map(dev.workbench.framework.agent.assembly.AgentAssemblySnapshot.Recorded::snapshot)
+            .findFirst()
+            .orElse(null);
+    if (snapshot == null) return null;
+    var definition = definitions.resolve(snapshot.components().definition());
+    return ToolFunnelProjector.project(node, snapshot, definition, attempt.number());
+  }
+
+  /**
    * 由最近一次尝试的装配快照计算真实工具漏斗；没有装配记录时返回 null，前端只展示「无装配证据」而不是猜裁剪。
    */
   private ExecutionViewService.ToolFunnelView toolFunnel(

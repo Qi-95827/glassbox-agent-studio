@@ -31,16 +31,19 @@ public class HandoffEdgeProjector {
   private final HandoffAttributionStore attributions;
   private final dev.workbench.store.RunRecordReadPort runs;
   private final dev.workbench.ownership.OwnershipService ownership;
+  private final ExecutionNodeDetailProjector details;
 
   public HandoffEdgeProjector(
       JdbcTemplate jdbc,
       HandoffAttributionStore attributions,
       dev.workbench.store.RunRecordReadPort runs,
-      dev.workbench.ownership.OwnershipService ownership) {
+      dev.workbench.ownership.OwnershipService ownership,
+      ExecutionNodeDetailProjector details) {
     this.jdbc = jdbc;
     this.attributions = attributions;
     this.runs = runs;
     this.ownership = ownership;
+    this.details = details;
   }
 
   /** 一次出现；{@code sourceKind} 为 {@code AGENT} 或 {@code SYSTEM_CHECK}。 */
@@ -241,11 +244,16 @@ public class HandoffEdgeProjector {
     var platform = new LinkedHashMap<String, Object>();
     platform.put("handoffChecks", handoffChecks(occurrence.receiverId(), from));
     platform.put("edgeContract", edgeContract(runId, from, to));
-    var funnelDiff = toolFunnelDiff(occurrence.receiverId());
+    var senderFunnel = funnelOf(senderAttempt(occurrence.receiverId()));
+    var receiverFunnel = funnelOf(occurrence.receiverId());
+    platform.put("senderToolFunnel", senderFunnel);
+    platform.put("receiverToolFunnel", receiverFunnel);
+    var funnelDiff = diffToolFunnels(senderFunnel, receiverFunnel);
     platform.put("toolFunnelDiff", funnelDiff);
     var platformNotes = new ArrayList<String>();
     if (platform.get("edgeContract") == null) platformNotes.add("未声明边契约");
-    if (!funnelDiff.isEmpty()) platformNotes.add("发送/接收两端工具授予存在差异");
+    if (senderFunnel == null || receiverFunnel == null) platformNotes.add("缺少一端装配快照，无法对照工具漏斗");
+    else if (!funnelDiff.isEmpty()) platformNotes.add("发送/接收两端工具漏斗存在差异");
 
     return new Detail(
         occurrence,
@@ -313,54 +321,78 @@ public class HandoffEdgeProjector {
    *
    * <p>只返回真正变化的工具（新增/移除/版本变化），相同授予不灌水；两端都无记录时返回空。
    */
-  private java.util.List<java.util.Map<String, Object>> toolFunnelDiff(String receiverAttemptId) {
-    String senderAttemptId = senderAttempt(receiverAttemptId);
-    return diffToolGrants(toolGrants(senderAttemptId), toolGrants(receiverAttemptId));
+  private ExecutionViewService.ToolFunnelView funnelOf(String attemptId) {
+    if (details == null || attemptId == null || attemptId.isBlank()) return null;
+    var location =
+        jdbc.query(
+            "SELECT a.node_id AS node_id, p.run_id AS run_id FROM workflow_attempts a"
+                + " JOIN plan_nodes n ON n.id = a.node_id"
+                + " JOIN workflow_plans p ON p.id = n.plan_version_id WHERE a.id = ?",
+            (resultSet, index) ->
+                new String[] {resultSet.getString("run_id"), resultSet.getString("node_id")},
+            attemptId);
+    if (location.isEmpty()) return null;
+    try {
+      return details.attemptToolFunnel(location.getFirst()[0], location.getFirst()[1], attemptId);
+    } catch (RuntimeException unavailable) {
+      // 跨运行父节点可能不在当前归属校验范围；返回空让平台列显式提示「无装配证据」。
+      return null;
+    }
   }
 
-  /** 纯函数：把两端授予表转成逐工具差异，便于独立验证且不依赖数据库。 */
-  static java.util.List<java.util.Map<String, Object>> diffToolGrants(
-      java.util.Map<String, Object> sender, java.util.Map<String, Object> receiver) {
-    var left = sender == null ? java.util.Map.<String, Object>of() : sender;
-    var right = receiver == null ? java.util.Map.<String, Object>of() : receiver;
+  /** 纯函数：按指定尝试的双端漏斗对照，只列新增/移除/版本或过滤原因变化。 */
+  static java.util.List<java.util.Map<String, Object>> diffToolFunnels(
+      ExecutionViewService.ToolFunnelView sender, ExecutionViewService.ToolFunnelView receiver) {
+    var leftGranted = granted(sender);
+    var rightGranted = granted(receiver);
+    var leftFiltered = filtered(sender);
+    var rightFiltered = filtered(receiver);
     var kinds = new java.util.TreeSet<String>();
-    kinds.addAll(left.keySet());
-    kinds.addAll(right.keySet());
+    kinds.addAll(leftGranted.keySet());
+    kinds.addAll(rightGranted.keySet());
+    kinds.addAll(leftFiltered.keySet());
+    kinds.addAll(rightFiltered.keySet());
     var diff = new java.util.ArrayList<java.util.Map<String, Object>>();
     for (String kind : kinds) {
-      Object sent = left.get(kind);
-      Object received = right.get(kind);
-      if (java.util.Objects.equals(sent, received)) continue;
-      String state =
-          sent == null ? "ADDED_ON_RECEIVER" : received == null ? "REMOVED_ON_RECEIVER" : "VERSION_CHANGED";
+      Object sent = leftGranted.get(kind);
+      Object received = rightGranted.get(kind);
+      String sentReason = leftFiltered.get(kind);
+      String receivedReason = rightFiltered.get(kind);
+      if (java.util.Objects.equals(sent, received)
+          && java.util.Objects.equals(sentReason, receivedReason)) continue;
+      String state;
+      if (sent == null && received == null) state = "FILTER_REASON_CHANGED";
+      else if (sent == null) state = receivedReason == null ? "ADDED_ON_RECEIVER" : "FILTERED_ON_RECEIVER";
+      else if (received == null) state = sentReason == null ? "REMOVED_ON_RECEIVER" : "FILTERED_ON_SENDER";
+      else state = "VERSION_CHANGED";
       var row = new LinkedHashMap<String, Object>();
       row.put("tool", kind);
       row.put("senderVersion", sent);
       row.put("receiverVersion", received);
+      row.put("senderFilteredReason", sentReason);
+      row.put("receiverFilteredReason", receivedReason);
       row.put("state", state);
       diff.add(java.util.Collections.unmodifiableMap(row));
     }
     return java.util.List.copyOf(diff);
   }
 
-  private java.util.Map<String, Object> toolGrants(String attemptId) {
-    if (attemptId == null || attemptId.isBlank()) return java.util.Map.of();
-    var agentIds =
-        jdbc.queryForList(
-            "SELECT agent_id FROM workflow_attempts WHERE id = ?", String.class, attemptId);
-    if (agentIds.isEmpty() || agentIds.getFirst() == null) return java.util.Map.of();
-    var grants = new java.util.TreeMap<String, Object>();
-    jdbc.query(
-        "SELECT tool_kind, tool_version FROM agent_tool_grants WHERE agent_id = ?",
-        resultSet -> {
-          grants.put(
-              resultSet.getString("tool_kind"),
-              resultSet.getObject("tool_version") == null
-                  ? null
-                  : resultSet.getInt("tool_version"));
-        },
-        agentIds.getFirst());
-    return java.util.Collections.unmodifiableMap(grants);
+  private static java.util.Map<String, Object> granted(
+      ExecutionViewService.ToolFunnelView funnel) {
+    var values = new java.util.TreeMap<String, Object>();
+    if (funnel != null) {
+      for (var grant : funnel.granted()) values.put(grant.kind(), grant.version());
+    }
+    return values;
+  }
+
+  private static java.util.Map<String, String> filtered(
+      ExecutionViewService.ToolFunnelView funnel) {
+    var values = new java.util.TreeMap<String, String>();
+    if (funnel != null) {
+      for (var filter : funnel.filtered()) values.put(filter.kind(), filter.reason());
+    }
+    return values;
   }
 
   private String senderAttempt(String receiverAttemptId) {

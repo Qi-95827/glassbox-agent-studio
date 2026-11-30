@@ -61,6 +61,7 @@ class HttpPrivateToolHttpsEchoIntegrationTest {
   private static final String TOKEN = "sk-live-https-echo-123456";
 
   @Autowired private PrivateToolConfigService tools;
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired private PrivateToolSecretService secrets;
 
   private HttpsServer server;
@@ -132,6 +133,7 @@ class HttpPrivateToolHttpsEchoIntegrationTest {
     server = HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
     server.setHttpsConfigurator(new HttpsConfigurator(ssl));
     server.createContext("/v1/x", this::echo);
+    server.createContext("/v1/fail", this::failEcho);
     server.start();
     port = server.getAddress().getPort();
 
@@ -154,8 +156,7 @@ class HttpPrivateToolHttpsEchoIntegrationTest {
             tools.toolVersions(toolId).getFirst().secretVersion();
   }
 
-  private void echo(HttpExchange exchange) throws IOException {
-    observedAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+  private void echo(HttpExchange exchange) throws IOException {    observedAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
     String body =
         "{\"ok\":true,\"echo\":{\"Authorization\":\""
             + observedAuthorization.get()
@@ -167,9 +168,17 @@ class HttpPrivateToolHttpsEchoIntegrationTest {
     exchange.close();
   }
 
+  private void failEcho(HttpExchange exchange) throws IOException {
+    String header = exchange.getRequestHeaders().getFirst("Authorization");
+    byte[] bytes = ("{\"error\":\"echo " + header + "\"}").getBytes(StandardCharsets.UTF_8);
+    exchange.getResponseHeaders().add("Content-Type", "application/json");
+    exchange.sendResponseHeaders(500, bytes.length);
+    exchange.getResponseBody().write(bytes);
+    exchange.close();
+  }
+
   @AfterEach
-  void stopServer() {
-    if (server != null) server.stop(0);
+  void stopServer() {    if (server != null) server.stop(0);
   }
 
   @Test
@@ -181,13 +190,9 @@ class HttpPrivateToolHttpsEchoIntegrationTest {
         null,
         new javax.net.ssl.TrustManager[] { trustAllManager() },
         null);
-    var base =
-        new okhttp3.OkHttpClient.Builder()
-            .proxy(java.net.Proxy.NO_PROXY)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .sslSocketFactory(trustAll.getSocketFactory(), trustAllManager())
-            .build();
+    var outbound =
+        dev.workbench.framework.outbound.TestOutboundHttpClients.trusting(
+            trustAll, trustAllManager());
     var guard = mock(ToolHttpRequestGuard.class);
     var target =
         new ValidatedTarget(
@@ -198,7 +203,7 @@ class HttpPrivateToolHttpsEchoIntegrationTest {
     var adapter =
         new HttpPrivateToolAdapter(
             guard,
-            new PinnedOutboundHttpClient(base),
+            outbound,
             secrets,
             mock(dev.workbench.persistence.repository.PrivateToolVersionRepository.class),
             JSON);
@@ -248,6 +253,49 @@ class HttpPrivateToolHttpsEchoIntegrationTest {
         ToolRiskLevel.HIGH,
         List.of(),
         List.of());
+  }
+
+  @Test
+  void httpsErrorBodyIsRedactedAndAdapterPersistsNothing() throws Exception {
+    var trustAll = SSLContext.getInstance("TLS");
+    trustAll.init(null, new javax.net.ssl.TrustManager[] { trustAllManager() }, null);
+    var outbound =
+        dev.workbench.framework.outbound.TestOutboundHttpClients.trusting(
+            trustAll, trustAllManager());
+    var guard = mock(ToolHttpRequestGuard.class);
+    when(guard.validate(any(), any(), any(), anyLong()))
+        .thenReturn(
+            new ValidatedTarget(
+                URI.create("https://api.example.com:" + port + "/v1/fail"),
+                "api.example.com",
+                List.of(InetAddress.getLoopbackAddress())));
+    var adapter =
+        new HttpPrivateToolAdapter(
+            guard,
+            outbound,
+            secrets,
+            mock(dev.workbench.persistence.repository.PrivateToolVersionRepository.class),
+            JSON);
+    var spec =
+        PrivateToolSpec.parse(
+            JSON, toolId, "HTTPS 回显", "测试回显", "HTTP", PrivateToolSpec.PROTOCOL_V2,
+            "HIGH", "[]", config("https://api.example.com:" + port), secretVersion);
+    int tracesBefore =
+        jdbc.queryForObject("SELECT COUNT(*) FROM tool_call_traces", Integer.class);
+    String result;
+    try {
+      result =
+          adapter.execute(
+              grant(spec), spec, Map.of("pathParams", "{}", "query", "{}", "body", "{}"), () -> {});
+    } catch (RuntimeException failure) {
+      result = String.valueOf(failure.getMessage());
+    }
+    assertFalse(result.contains(TOKEN), "错误正文不得泄露明文凭据：" + result);
+    assertTrue(result.contains("***"), "错误正文必须保留脱敏标记：" + result);
+    assertEquals(
+        tracesBefore,
+        jdbc.queryForObject("SELECT COUNT(*) FROM tool_call_traces", Integer.class),
+        "适配器自身不得写入工具轨迹");
   }
 
   @Test

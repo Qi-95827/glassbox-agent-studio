@@ -74,6 +74,31 @@ class PrivateToolSpecTest {
   }
 
   @Test
+  void descriptionDoesNotChangeSpecIdentity() {
+    String config =
+        "{\"origin\":\"https://api.example.com\",\"method\":\"GET\",\"pathTemplate\":\"/v1/x\","
+            + "\"allowedQueryKeys\":[],\"allowedPathPatterns\":[],\"maxBytes\":1024,"
+            + "\"timeoutMs\":5000,\"maxResponseBytes\":4096}";
+    var withDescription = spec("HTTP", "LOW", List.of(), config, 3);
+    var reconstructed =
+        PrivateToolSpec.parse(
+            json,
+            "tool-1",
+            "示例工具",
+            "示例工具",
+            "HTTP",
+            PrivateToolSpec.PROTOCOL_V2,
+            "LOW",
+            "[]",
+            config,
+            3);
+    assertEquals(
+        withDescription.specSha256(),
+        reconstructed.specSha256(),
+        "Agent 组件快照只保留名称，摘要不能因描述缺失而漂移");
+  }
+
+  @Test
   void digestCoversSecretVersionSoRotationChangesSpec() {
     String config =
         "{\"origin\":\"https://api.example.com\",\"method\":\"GET\",\"pathTemplate\":\"/v1/x\","

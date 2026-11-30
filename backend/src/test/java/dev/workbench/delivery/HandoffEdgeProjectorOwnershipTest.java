@@ -25,7 +25,7 @@ class HandoffEdgeProjectorOwnershipTest {
   private final dev.workbench.ownership.OwnershipService ownership =
       mock(dev.workbench.ownership.OwnershipService.class);
   private final HandoffEdgeProjector projector =
-      new HandoffEdgeProjector(jdbc, attributions, runs, ownership);
+      new HandoffEdgeProjector(jdbc, attributions, runs, ownership, null);
 
   @Test
   void foreignRunIsNotFoundBeforeAnyEdgeQuery() {

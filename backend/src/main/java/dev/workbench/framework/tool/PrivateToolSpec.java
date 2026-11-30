@@ -341,7 +341,8 @@ public record PrivateToolSpec(
     root.put("specProtocol", protocol);
     root.put("toolId", toolId);
     root.put("name", name);
-    root.put("description", description);
+    // 描述不参与身份：Agent 组件快照只冻结名称/执行器/配置；若把描述算进摘要，
+    // 运行期按快照重建的摘要会与发布时（带描述）不一致，导致受控工具无法装配。
     root.put("executorKind", executor);
     root.put("riskLevel", riskLevel);
     root.put("fileExtensions", extensions);

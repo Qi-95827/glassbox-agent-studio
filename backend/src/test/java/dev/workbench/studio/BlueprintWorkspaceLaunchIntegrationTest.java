@@ -40,6 +40,7 @@ class BlueprintWorkspaceLaunchIntegrationTest {
   @Autowired private RunRecordService runs;
   @Autowired private dev.workbench.planning.PlanService plans;
   @Autowired private dev.workbench.planning.RunForkService forks;
+  @Autowired private dev.workbench.orchestration.RunService runService;
   @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired private dev.workbench.privateagent.PrivateComponentService components;
   @Autowired private dev.workbench.privateagent.PrivateAgentCatalog privateAgents;
@@ -112,12 +113,14 @@ class BlueprintWorkspaceLaunchIntegrationTest {
     String ws = workspace();
     String bp = published(writeDraft(coder("code-a", "a.txt"), coder("code-b", "a.txt")));
     int tasksBefore = runs.tasks().size();
+    int dispatchesBefore = dispatchCount();
     var error =
         assertThrows(
             ResponseStatusException.class,
             () -> launches.launch(bp, 1, request(ws, "ws-literal")));
     assertEquals(422, error.getStatusCode().value());
     assertEquals(tasksBefore, runs.tasks().size(), "冲突必须 0 运行");
+    assertEquals(dispatchesBefore, dispatchCount(), "冲突必须 0 派发");
   }
 
   @Test
@@ -125,10 +128,12 @@ class BlueprintWorkspaceLaunchIntegrationTest {
     String ws = workspace();
     String bp = published(writeDraft(coder("code-a", "*.txt"), coder("code-b", "a.tx?")));
     int tasksBefore = runs.tasks().size();
+    int dispatchesBefore = dispatchCount();
     var error =
         assertThrows(
             ResponseStatusException.class,
             () -> launches.launch(bp, 1, request(ws, "ws-glob")));
+    assertEquals(dispatchesBefore, dispatchCount(), "冲突必须 0 派发");
     assertEquals(422, error.getStatusCode().value());
     assertEquals(tasksBefore, runs.tasks().size());
   }
@@ -137,11 +142,13 @@ class BlueprintWorkspaceLaunchIntegrationTest {
   void writeGlobMatchingNothingIsRejected() {
     String ws = workspace();
     String bp = published(writeDraft(coder("code-a", "*.kt")));
+    int dispatchesBefore = dispatchCount();
     var error =
         assertThrows(
             ResponseStatusException.class,
             () -> launches.launch(bp, 1, request(ws, "ws-empty")));
     assertEquals(422, error.getStatusCode().value());
+    assertEquals(dispatchesBefore, dispatchCount(), "空匹配必须 0 派发");
   }
 
   @Test
@@ -279,6 +286,104 @@ class BlueprintWorkspaceLaunchIntegrationTest {
         "写授权必须被路径模式收窄到 a.txt");
     assertTrue(
         privateAgents.builtinTools(version).isEmpty(), "内置工具为空时也允许仅私有一等公民");
+  }
+
+  private int dispatchCount() {
+    return (int)
+        org.springframework.test.util.ReflectionTestUtils.getField(
+            runService, "dispatchInvocationCount");
+  }
+
+  private void awaitStatus(String runId, String expected) throws InterruptedException {
+    for (int attempt = 0; attempt < 200; attempt++) {
+      if (expected.equals(runs.run(runId).get("STATUS"))) return;
+      Thread.sleep(100);
+    }
+    throw new AssertionError("期望 " + expected + "，实际 " + runs.run(runId).get("STATUS"));
+  }
+
+  @Test
+  void workspaceBreakpointPausesResumesThenForkPreservesV2Fields() throws Exception {
+    String ws = workspace();
+    var agent =
+        components.publishAgent(
+            components
+                .createAgent(
+                    new dev.workbench.privateagent.PrivateComponentModels.AgentRequest(
+                        "断点只读 Agent", "读取授权文件", "分析授权文件",
+                        "列出已读文件与待验证项", "ANALYST", true, "mock",
+                        List.of(), List.of(), "FIXED", "v2",
+                        List.of("WORKSPACE_READ"), List.of(),
+                        new dev.workbench.privateagent.PrivateComponentModels.BudgetSpec(3, 2),
+                        java.util.Map.of()))
+                .id());
+    var inspect =
+        new Node(
+            "inspect", "只读分析", "WORKER", "private", "pa-" + agent.id(), 1,
+            List.of("a.txt"), List.of(), List.of(), new Budget(3, 2), null, true, 0, 0);
+    var review = reviewer("final-review");
+    String blueprint =
+        published(
+            new Draft(
+                "断点只读蓝图", "集成测试", "WORKSPACE_READ_ONLY", 2,
+                List.of(inspect, review),
+                List.of(
+                    new Edge(
+                        "inspect", "final-review",
+                        new HandoffContract(List.of("a.txt"), "复核"), false)),
+                List.of()));
+    var launched = launches.launch(blueprint, 1, request(ws, "ws-breakpoint-read"));
+    awaitStatus(launched.runId(), "PAUSED");
+    String breakpoints =
+        jdbc.queryForObject(
+            "SELECT breakpoints_json FROM workflow_plan_controls WHERE run_id = ?",
+            String.class,
+            launched.runId());
+    var inspectNode =
+        plans.find(launched.runId()).stream()
+            .filter(node -> "inspect".equals(node.key()))
+            .findFirst()
+            .orElseThrow();
+    assertTrue(
+        breakpoints.contains(inspectNode.id().toString()),
+        "断点必须在目标节点 UUID 上生效：" + breakpoints);
+    runService.resume(launched.runId());
+    awaitStatus(launched.runId(), "COMPLETED");
+
+    var forked =
+        forks.fork(
+            launched.runId(),
+            new dev.workbench.planning.RunForkService.Request(null, null, null, null, null));
+    assertEquals(
+        plans.workflowPlan(launched.runId()).scope(), plans.workflowPlan(forked.runId()).scope());
+    assertEquals(2, plans.workflowPlan(forked.runId()).maxAttempts());
+    assertEquals(
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM plan_edge_contracts WHERE run_id = ?", Integer.class, launched.runId()),
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM plan_edge_contracts WHERE run_id = ?", Integer.class, forked.runId()),
+        "分叉必须保留边契约");
+    assertEquals(
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM plan_nodes WHERE run_id = ? AND model_override_json IS NOT NULL",
+            Integer.class,
+            launched.runId()),
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM plan_nodes WHERE run_id = ? AND model_override_json IS NOT NULL",
+            Integer.class,
+            forked.runId()),
+        "分叉必须保留模型覆盖");
+    var parentSource =
+        jdbc.queryForMap(
+            "SELECT source_blueprint_id, source_blueprint_version, source_blueprint_sha256"
+                + " FROM workflow_plans WHERE run_id = ?",
+            launched.runId());
+    var childSource =
+        jdbc.queryForMap(
+            "SELECT source_blueprint_id, source_blueprint_version, source_blueprint_sha256"
+                + " FROM workflow_plans WHERE run_id = ?",
+            forked.runId());
+    assertEquals(parentSource, childSource, "分叉必须保留来源蓝图引用");
   }
 
   private void awaitTerminal(String runId) throws InterruptedException {

@@ -37,6 +37,8 @@ class BlueprintLaunchIntegrationTest {
   @Autowired private BlueprintLaunchService launches;
   @Autowired private RunRecordService runs;
   @Autowired private dev.workbench.planning.PlanService plans;
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  private dev.workbench.modelconnection.ModelConnectionService connectionService;
   @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
   private static Node analyst() {
@@ -203,6 +205,88 @@ class BlueprintLaunchIntegrationTest {
             ResponseStatusException.class,
             () -> launches.launch(blueprintId, 1, request("launch-key-2", "目标 B")));
     assertEquals(409, conflict.getStatusCode().value());
+  }
+
+  @Test
+  void foreignByokConnectionIs404WithZeroTaskRunOrAttempt() {
+    var userNode =
+        new Node(
+            "analyze", "分析节点", "WORKER", "analyst", "builtin-analyst", null,
+            List.of(), List.of(), List.of(), new Budget(2, 2),
+            new dev.workbench.studio.BlueprintModels.ModelOverride("user", "conn-foreign"),
+            false, 0, 0);
+    var created =
+        blueprints.create(
+            new Draft(
+                "外属连接蓝图", "集成测试", "TEXT_ONLY", 1,
+                List.of(userNode), List.of(), List.of()));
+    String blueprintId =
+        blueprints.publish(created.id(), new PublishRequest(created.draftSha256())).blueprintId();
+    int tasksBefore = runs.tasks().size();
+    int runsBefore =
+        jdbc.queryForObject("SELECT COUNT(*) FROM runs", Integer.class);
+    int attemptsBefore =
+        jdbc.queryForObject("SELECT COUNT(*) FROM workflow_attempts", Integer.class);
+
+    var error =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> launches.launch(blueprintId, 1, request("byok-foreign-404", "目标")));
+    assertEquals(404, error.getStatusCode().value(), "不存在/外属连接统一 404");
+    assertEquals(tasksBefore, runs.tasks().size(), "拒绝后不得落库任务");
+    assertEquals(runsBefore, jdbc.queryForObject("SELECT COUNT(*) FROM runs", Integer.class));
+    assertEquals(
+        attemptsBefore,
+        jdbc.queryForObject("SELECT COUNT(*) FROM workflow_attempts", Integer.class),
+        "未创建运行就不可能有派发尝试");
+  }
+
+  @Test
+  void byokPricingIsFrozenIntoRunCostLedger() {
+    String priceId = java.util.UUID.randomUUID().toString();
+    jdbc.update(
+        "INSERT INTO provider_price_versions(id, provider, model, version, currency,"
+            + " input_micros_per_million, output_micros_per_million, input_token_upper_bound,"
+            + " output_token_upper_bound, active, created_at)"
+            + " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        priceId,
+        "default",
+        "user-connection",
+        1,
+        "USD",
+        1000,
+        2000,
+        100000,
+        100000,
+        true,
+        "2026-11-30T00:00:00Z");
+    org.mockito.Mockito.doReturn("conn-priced")
+        .when(connectionService)
+        .requireEnabledOwned("conn-priced");
+    var userNode =
+        new Node(
+            "analyze", "分析节点", "WORKER", "analyst", "builtin-analyst", null,
+            List.of(), List.of(), List.of(), new Budget(2, 2),
+            new dev.workbench.studio.BlueprintModels.ModelOverride("user", "conn-priced"),
+            false, 0, 0);
+    var created =
+        blueprints.create(
+            new Draft(
+                "定价冻结蓝图", "集成测试", "TEXT_ONLY", 1,
+                List.of(userNode), List.of(), List.of()));
+    String blueprintId =
+        blueprints.publish(created.id(), new PublishRequest(created.draftSha256())).blueprintId();
+    var launched = launches.launch(blueprintId, 1, request("price-freeze-1", "目标"));
+    var limit =
+        jdbc.queryForMap(
+            "SELECT max_cost_micros, price_version_id, model_price_versions_json"
+                + " FROM run_cost_limits WHERE run_id = ?",
+            launched.runId());
+    assertEquals(1_000_000L, ((Number) limit.get("MAX_COST_MICROS")).longValue());
+    assertEquals(priceId, limit.get("PRICE_VERSION_ID"), "必须冻结实际价格版本");
+    assertTrue(
+        String.valueOf(limit.get("MODEL_PRICE_VERSIONS_JSON")).contains(priceId),
+        "逐模型价格版本必须写入账本");
   }
 
   @Test
