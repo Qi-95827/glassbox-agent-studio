@@ -34,19 +34,28 @@ const SPOTLIGHT_TONES = {
 /**
  * 单张架构图聚焦画布：支持 C4 渐进式下钻（主图 → 专题子图 → 返回主图）。
  */
-export default function ArchitectureCanvas({ topicId, compact = false, onNavigateTopic }) {
+export default function ArchitectureCanvas({
+  topicId,
+  initialNodeId = null,
+  compact = false,
+  onNavigateTopic
+}) {
   const { locale, t } = useI18n();
   const topic = getArchitectureTopic(topicId);
   const parentTopic = getParentTopic(topic);
   const childTopics = getChildTopics(topic.id);
   const [subView, setSubView] = useState(topic.subViews?.[0]?.id ?? null);
-  const [selectedNodeId, setSelectedNodeId] = useState(topic.defaultNode);
+  const resolvedInitialNode =
+    initialNodeId && topic.nodes?.[initialNodeId] ? initialNodeId : topic.defaultNode;
+  const [selectedNodeId, setSelectedNodeId] = useState(resolvedInitialNode);
 
   useEffect(() => {
     const initialSub = topic.subViews?.[0]?.id ?? null;
     setSubView(initialSub);
-    setSelectedNodeId(topic.defaultNode);
-  }, [topic.id, topic.defaultNode, topic.subViews]);
+    const nextNode =
+      initialNodeId && topic.nodes?.[initialNodeId] ? initialNodeId : topic.defaultNode;
+    setSelectedNodeId(nextNode);
+  }, [topic.id, topic.defaultNode, topic.subViews, topic.nodes, initialNodeId]);
 
   const handleSubViewChange = (_, next) => {
     if (!next) return;
@@ -306,6 +315,128 @@ export default function ArchitectureCanvas({ topicId, compact = false, onNavigat
               </Button>
             )}
           </Stack>
+
+          {/* 生产级安全边界扩展透视：防护清单 / 真实类职责表 / 向后与单机兼容策略 */}
+          {(activeNode.controls?.length > 0 ||
+            activeNode.classDetails?.length > 0 ||
+            activeNode.compatibility?.length > 0) && (
+            <Stack
+              spacing={1.5}
+              sx={{ mt: 1.75, pt: 1.5, borderTop: `1px dashed ${spotlightTone.border}` }}
+            >
+              {activeNode.controls?.length > 0 && (
+                <Box>
+                  <Typography
+                    variant="caption"
+                    sx={{ fontWeight: 700, color: '#202124', display: 'block', mb: 0.5 }}
+                  >
+                    {t('architecture.safety.controlsHeading')}
+                  </Typography>
+                  <Stack spacing={0.4}>
+                    {activeNode.controls.map(item => (
+                      <Typography
+                        key={item['zh-CN']}
+                        variant="caption"
+                        sx={{ color: '#3C4043', lineHeight: 1.55 }}
+                      >
+                        • {pickText(item, locale)}
+                      </Typography>
+                    ))}
+                  </Stack>
+                </Box>
+              )}
+
+              {activeNode.classDetails?.length > 0 && (
+                <Box>
+                  <Typography
+                    variant="caption"
+                    sx={{ fontWeight: 700, color: '#202124', display: 'block', mb: 0.6 }}
+                  >
+                    {t('architecture.safety.classesHeading')}
+                  </Typography>
+                  <Box
+                    sx={{
+                      display: 'grid',
+                      gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
+                      gap: 1
+                    }}
+                  >
+                    {activeNode.classDetails.map(detail => (
+                      <Box
+                        key={detail.sourcePath}
+                        sx={{
+                          p: 1.1,
+                          borderRadius: 2,
+                          bgcolor: '#FFFFFF',
+                          border: `1px solid ${googleTokens.outline}`
+                        }}
+                      >
+                        <Typography
+                          sx={{
+                            fontSize: 12,
+                            fontWeight: 700,
+                            fontFamily: "'JetBrains Mono', 'Cascadia Code', monospace",
+                            color: '#174EA6'
+                          }}
+                        >
+                          {detail.className}
+                        </Typography>
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            display: 'block',
+                            fontFamily: "'JetBrains Mono', 'Cascadia Code', monospace",
+                            fontSize: 10.5,
+                            color: 'text.secondary',
+                            wordBreak: 'break-all',
+                            mb: 0.35
+                          }}
+                        >
+                          {detail.sourcePath}
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: '#3C4043', lineHeight: 1.45 }}>
+                          {pickText(detail.summary, locale)}
+                        </Typography>
+                      </Box>
+                    ))}
+                  </Box>
+                </Box>
+              )}
+
+              {activeNode.compatibility?.length > 0 && (
+                <Box>
+                  <Typography
+                    variant="caption"
+                    sx={{ fontWeight: 700, color: '#137333', display: 'block', mb: 0.6 }}
+                  >
+                    {t('architecture.safety.compatibilityHeading')}
+                  </Typography>
+                  <Stack spacing={0.75}>
+                    {activeNode.compatibility.map(item => (
+                      <Box
+                        key={item.scenario['zh-CN']}
+                        sx={{
+                          p: 1.1,
+                          borderRadius: 2,
+                          bgcolor: '#FFFFFF',
+                          border: '1px solid #CEEAD6'
+                        }}
+                      >
+                        <Typography
+                          sx={{ fontSize: 12, fontWeight: 700, color: '#137333', mb: 0.25 }}
+                        >
+                          {pickText(item.scenario, locale)}
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: '#3C4043', lineHeight: 1.5 }}>
+                          {pickText(item.strategy, locale)}
+                        </Typography>
+                      </Box>
+                    ))}
+                  </Stack>
+                </Box>
+              )}
+            </Stack>
+          )}
         </Box>
       )}
 

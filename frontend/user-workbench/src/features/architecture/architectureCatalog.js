@@ -3,6 +3,9 @@
  * 所有类名与路径均对应本仓库真实实现，供学习者从架构图直达源码。
  */
 import { ARCHITECTURE_SUB_TOPICS } from './architectureSubCatalog';
+import { SAFETY_MAIN_TOPICS, SAFETY_SUB_TOPICS } from './safetyArchitectureCatalog';
+
+const COMBINED_SUB_TOPICS = [...ARCHITECTURE_SUB_TOPICS, ...SAFETY_SUB_TOPICS];
 
 export const ARCHITECTURE_GROUPS = [
   {
@@ -16,6 +19,10 @@ export const ARCHITECTURE_GROUPS = [
   {
     id: 'governance',
     title: { 'zh-CN': '安全、模型与可观测', 'en-US': 'Security, Models & Observability' }
+  },
+  {
+    id: 'production-safety',
+    title: { 'zh-CN': '生产级安全边界', 'en-US': 'Production Safety Boundaries' }
   }
 ];
 
@@ -38,9 +45,9 @@ export const ARCHITECTURE_TOPICS = [
         title: { 'zh-CN': '单进程零运维', 'en-US': 'Zero-Ops Local Process' },
         body: {
           'zh-CN':
-            '前端静态产物内嵌 Spring Boot，嵌入式 H2 文件库 + Flyway V18 自动迁移，开箱即跑。',
+            '前端静态产物内嵌 Spring Boot，支持嵌入式 H2 文件库（Flyway V21）与 PostgreSQL 16 + pgvector（V11）双库自动迁移。',
           'en-US':
-            'Frontend bundle served by Spring Boot with embedded H2 file DB and Flyway V18 migrations out of the box.'
+            'Frontend bundle served by Spring Boot with embedded H2 (Flyway V21) and PostgreSQL 16 + pgvector (V11) automatic migrations.'
         }
       },
       {
@@ -166,17 +173,20 @@ export const ARCHITECTURE_TOPICS = [
         drillTo: 'model-byok'
       },
       storage: {
-        label: { 'zh-CN': 'H2 (V18) + Git / Docker', 'en-US': 'H2 (V18) + Git / Docker' },
+        label: {
+          'zh-CN': 'H2 (V21) / PG (V11) + Git / Docker',
+          'en-US': 'H2 (V21) / PG (V11) + Git / Docker'
+        },
         role: { 'zh-CN': '存储与沙箱', 'en-US': 'Storage & Sandboxes' },
         tone: 'green',
         intent: {
           'zh-CN':
-            'Flyway V1–V18 管理全量运行、审批单、三层长期记忆、上下文压缩产物、分支运行、MCP 注册表、评测实验室、外部 Trace 与同任务调改轮次；代码变更在独立 Git worktree 隔离执行。',
+            'Flyway H2 V1–V21 / PG V1–V11 管理 108 张表（含 V7 私有工坊双摘要、工作流蓝图复合外键、逐边归因与载荷清理凭证）；代码变更在独立 Git worktree 隔离执行。',
           'en-US':
-            'Flyway V1–V18 persists runs, approvals, layered long-term memory, compaction artifacts, forked branch runs, MCP registries, the Eval Lab, external traces and per-task iteration rounds; code edits run in isolated Git worktrees.'
+            'Flyway H2 V1–V21 / PG V1–V11 versions 108 tables (including V7 dual-digest approvals, blueprint composite FKs, per-edge attributions, and purge proofs); code edits run in isolated Git worktrees.'
         },
         codeRefs: [
-          'V1__baseline.sql ~ V18__run_iterations.sql',
+          'V1__baseline.sql ~ V21__v7_handoff_context_attributions.sql',
           'WorkspaceService.java',
           'BugService.java'
         ]
@@ -208,12 +218,12 @@ export const ARCHITECTURE_TOPICS = [
     defaultNode: 'be-app',
     principles: [
       {
-        title: { 'zh-CN': 'ArchUnit 5 项硬守卫', 'en-US': '5 ArchUnit Guardrails' },
+        title: { 'zh-CN': 'ArchUnit 9 项硬守卫', 'en-US': '9 ArchUnit Guardrails' },
         body: {
           'zh-CN':
-            '每次 mvn test 自动验证：顶层零环依赖、domain/framework 纯净、Controller 禁碰 JPA。',
+            '每次 mvn test 自动验证：顶层零环依赖、domain/framework 纯净、Controller 禁碰 JPA、零 @Lob、studio 入度 0 与出站客户端收口。',
           'en-US':
-            'Every mvn test verifies zero top-level cycles, pure domain/framework, and zero JPA access from controllers.'
+            'Every mvn test verifies acyclic slices, pure domain/framework, zero JPA in controllers, zero @Lob, studio in-degree 0, and centralized outbound HTTP clients.'
         }
       },
       {
@@ -303,11 +313,11 @@ export const ARCHITECTURE_TOPICS = [
         tone: 'amber',
         intent: {
           'zh-CN':
-            'Spring Data JPA Repository + 细粒度 Store 封装，由 Flyway V1~V18 严格管理 98 张表结构演进。',
+            'Spring Data JPA Repository + 细粒度 Store 封装，由 Flyway H2 V1~V21 / PG V1~V11 严格管理 108 张表结构演进。',
           'en-US':
-            'Spring Data JPA repositories wrapped in fine-grained stores, with 98 tables strictly versioned via Flyway V1–V18.'
+            'Spring Data JPA repositories wrapped in fine-grained stores, with 108 tables strictly versioned via Flyway H2 V1–V21 / PG V1–V11.'
         },
-        codeRefs: ['ArchitectureGuardTest.java', 'V6__task_locale.sql'],
+        codeRefs: ['ArchitectureGuardTest.java', 'V21__v7_handoff_context_attributions.sql'],
         drillTo: 'security-persistence'
       },
       'fe-shell': {
@@ -1095,16 +1105,17 @@ export const ARCHITECTURE_TOPICS = [
         codeRefs: ['RunDetailPage.jsx', 'NodeInspector.jsx']
       }
     }
-  }
+  },
+  ...SAFETY_MAIN_TOPICS
 ];
 
 export const ALL_ARCHITECTURE_TOPICS = ARCHITECTURE_TOPICS.flatMap(topic => [
   topic,
-  ...ARCHITECTURE_SUB_TOPICS.filter(sub => sub.parentId === topic.id)
+  ...COMBINED_SUB_TOPICS.filter(sub => sub.parentId === topic.id)
 ]);
 
 export function getChildTopics(parentId) {
-  return ARCHITECTURE_SUB_TOPICS.filter(sub => sub.parentId === parentId);
+  return COMBINED_SUB_TOPICS.filter(sub => sub.parentId === parentId);
 }
 
 export function getParentTopic(topic) {

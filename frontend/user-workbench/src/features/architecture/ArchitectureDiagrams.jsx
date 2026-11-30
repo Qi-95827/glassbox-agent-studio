@@ -1,6 +1,8 @@
 import { Box } from '@mui/material';
 import ArchitectureSubDiagram from './ArchitectureSubDiagrams';
+import SafetyArchitectureDiagrams from './SafetyArchitectureDiagrams';
 import { ARCHITECTURE_SUB_TOPICS } from './architectureSubCatalog';
+import { SAFETY_TOPIC_IDS } from './safetyArchitectureCatalog';
 
 const SUB_TOPIC_IDS = new Set(ARCHITECTURE_SUB_TOPICS.map(item => item.id));
 
@@ -1467,6 +1469,16 @@ export default function ArchitectureDiagram({
         />
       );
     default: {
+      if (SAFETY_TOPIC_IDS.has(topicId)) {
+        return (
+          <SafetyArchitectureDiagrams
+            topicId={topicId}
+            locale={locale}
+            selectedNodeId={selectedNodeId}
+            onSelectNode={onSelectNode}
+          />
+        );
+      }
       if (SUB_TOPIC_IDS.has(topicId)) {
         return (
           <ArchitectureSubDiagram

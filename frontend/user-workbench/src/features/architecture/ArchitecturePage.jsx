@@ -20,6 +20,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { usePageChrome } from '../../layout/pageChrome';
 import ArchitectureCanvas from './ArchitectureCanvas';
 import ArchitectureXrayPanel from './ArchitectureXrayPanel';
+import BuiltInInternalsView from './BuiltInInternalsView';
 
 /**
  * X 光锚点跳到运行详情的深链。
@@ -56,12 +57,13 @@ export default function ArchitecturePage() {
   const parentTopic = getParentTopic(activeTopic);
   const activeBranchId = parentTopic ? parentTopic.id : activeTopic.id;
   const navigate = useNavigate();
-  // 实时 X 光模式挂在 URL 上：可分享、可刷新，默认仍是静态教学图。
-  const mode = params.get('mode') === 'xray' ? 'xray' : 'static';
+  // 三态模式挂在 URL 上：static（静态架构图，默认）/ internals（内置内核与安全图鉴）/ xray（实时 X 光）。
+  const rawMode = params.get('mode');
+  const mode = rawMode === 'xray' ? 'xray' : rawMode === 'internals' ? 'internals' : 'static';
   const setMode = next => {
     const copy = new URLSearchParams(params);
-    if (next === 'xray') copy.set('mode', 'xray');
-    else copy.delete('mode');
+    if (next === 'static') copy.delete('mode');
+    else copy.set('mode', next);
     setParams(copy, { replace: true });
   };
 
@@ -88,36 +90,84 @@ export default function ArchitecturePage() {
     ]
   });
 
-  const selectTopic = id => {
+  const selectTopic = (id, nodeId = null) => {
     const next = new URLSearchParams(params);
+    next.delete('mode');
     next.set('topic', id);
+    if (nodeId) next.set('node', nodeId);
+    else next.delete('node');
     setParams(next, { replace: true });
   };
 
+  const setInternalsSection = nextSection => {
+    const next = new URLSearchParams(params);
+    next.set('mode', 'internals');
+    next.set('section', nextSection);
+    setParams(next, { replace: true });
+  };
+
+  const renderModeSwitch = sx => (
+    <ToggleButtonGroup
+      exclusive
+      size="small"
+      value={mode}
+      onChange={(_, value) => value && setMode(value)}
+      sx={sx}
+    >
+      <ToggleButton value="static" data-testid="architecture-mode-static">
+        {t('architecture.mode.static')}
+      </ToggleButton>
+      <ToggleButton value="internals" data-testid="architecture-mode-internals">
+        {t('architecture.mode.internals')}
+      </ToggleButton>
+      <ToggleButton value="xray" data-testid="architecture-mode-xray">
+        {t('architecture.mode.xray')}
+      </ToggleButton>
+    </ToggleButtonGroup>
+  );
+
+  // 内置内核与生产安全图鉴：全量透明列出已有工具、角色、模板、系统检查、守卫类与 ArchUnit 规则。
+  if (mode === 'internals') {
+    return (
+      <Box
+        data-testid="architecture-internals-mode"
+        sx={{ height: '100%', overflow: 'auto', pt: 2, bgcolor: googleTokens.canvas }}
+      >
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{
+            maxWidth: 1180,
+            mx: 'auto',
+            px: { xs: 2, sm: 3 },
+            alignItems: 'center',
+            mb: 1.5,
+            flexWrap: 'wrap'
+          }}
+        >
+          {renderModeSwitch()}
+          <Typography variant="caption" color="text.secondary">
+            {t('architecture.internalsHint')}
+          </Typography>
+        </Stack>
+        <BuiltInInternalsView
+          initialSection={params.get('section')}
+          onSectionChange={setInternalsSection}
+          onJumpToDiagram={(topicId, nodeId) => selectTopic(topicId, nodeId)}
+        />
+      </Box>
+    );
+  }
+
   // 实时 X 光：用真实运行的落库轨迹点亮模块，静态教学图仍是一等公民（默认分支）。
   if (mode === 'xray') {
-    const modeSwitch = (
-      <ToggleButtonGroup
-        exclusive
-        size="small"
-        value={mode}
-        onChange={(_, value) => value && setMode(value)}
-      >
-        <ToggleButton value="static" data-testid="architecture-mode-static">
-          {t('architecture.mode.static')}
-        </ToggleButton>
-        <ToggleButton value="xray" data-testid="architecture-mode-xray">
-          {t('architecture.mode.xray')}
-        </ToggleButton>
-      </ToggleButtonGroup>
-    );
     return (
       <Box
         data-testid="architecture-xray-mode"
         sx={{ height: '100%', overflow: 'auto', p: 2, bgcolor: googleTokens.canvas }}
       >
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 1.5 }}>
-          {modeSwitch}
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 1.5, flexWrap: 'wrap' }}>
+          {renderModeSwitch()}
           <Typography variant="caption" color="text.secondary">
             {t('architecture.xrayHint')}
           </Typography>
@@ -148,20 +198,7 @@ export default function ArchitecturePage() {
         <Typography sx={{ fontSize: 15, fontWeight: 600, px: 1, mb: 0.35 }}>
           {t('architecture.pageTitle')}
         </Typography>
-        <ToggleButtonGroup
-          exclusive
-          size="small"
-          value={mode}
-          onChange={(_, value) => value && setMode(value)}
-          sx={{ px: 1, mb: 1 }}
-        >
-          <ToggleButton value="static" data-testid="architecture-mode-static">
-            {t('architecture.mode.static')}
-          </ToggleButton>
-          <ToggleButton value="xray" data-testid="architecture-mode-xray">
-            {t('architecture.mode.xray')}
-          </ToggleButton>
-        </ToggleButtonGroup>
+        {renderModeSwitch({ px: 1, mb: 1, '& .MuiToggleButton-root': { px: 1, fontSize: 11.5 } })}
         <Typography variant="caption" color="text.secondary" sx={{ px: 1, mb: 2, lineHeight: 1.5 }}>
           {t('architecture.pageSubtitle')}
         </Typography>
@@ -360,7 +397,11 @@ export default function ArchitecturePage() {
             })}
           </Stack>
 
-          <ArchitectureCanvas topicId={activeTopic.id} onNavigateTopic={selectTopic} />
+          <ArchitectureCanvas
+            topicId={activeTopic.id}
+            initialNodeId={params.get('node')}
+            onNavigateTopic={selectTopic}
+          />
 
           <Divider sx={{ my: 3 }} />
 

@@ -10,32 +10,34 @@ export const ARCHITECTURE_SUB_TOPICS = [
     group: 'overview',
     badge: '02.1',
     title: {
-      'zh-CN': '安全边界、归属隔离与 Flyway V1–V18 演进',
-      'en-US': 'Security Boundary, Ownership & Flyway V1–V18'
+      'zh-CN': '安全边界、归属隔离与 Flyway V1–V21 演进',
+      'en-US': 'Security Boundary, Ownership & Flyway V1–V21'
     },
     shortTitle: { 'zh-CN': '安全与持久化', 'en-US': 'Security & Flyway' },
     tagline: {
       'zh-CN':
-        '每一个 HTTP 请求必须通过会话认证、CSRF 校验与服务端归属核验；数据库演进全部由不可变 Flyway 脚本接管。',
+        '每一个 HTTP 请求必须通过会话认证、CSRF 校验与服务端归属核验；H2 V1–V21 与 PG V1–V11 全部由不可变 Flyway 脚本接管。',
       'en-US':
-        'Every HTTP request clears session auth, CSRF protection, and server-side ownership checks; schema evolution is governed by immutable Flyway migrations.'
+        'Every HTTP request clears session auth, CSRF protection, and server-side ownership checks; H2 V1–V21 and PG V1–V11 evolve strictly via immutable Flyway scripts.'
     },
     defaultNode: 'ownership',
     principles: [
       {
         title: { 'zh-CN': '服务端硬归属隔离', 'en-US': 'Server-Side Ownership' },
         body: {
-          'zh-CN': '普通用户无法越权读取他人运行、工作区、BYOK 密钥、长期记忆或 MCP Server。',
+          'zh-CN':
+            '普通用户无法越权读取他人运行、交接边、蓝图、工作区、BYOK 密钥、长期记忆或 MCP Server，越权与缺失统一 404。',
           'en-US':
-            'Users can never access another owner’s runs, workspaces, BYOK keys, memories, or MCP servers.'
+            'Users can never access another owner’s runs, handoff edges, blueprints, workspaces, BYOK keys, memories, or MCP servers; foreign and missing IDs return 404.'
         }
       },
       {
         title: { 'zh-CN': '不可变迁移历史', 'en-US': 'Immutable Migrations' },
         body: {
-          'zh-CN': 'Hibernate 自动建表永久关闭，只增不改 V1–V18 迁移脚本，保证老库平滑升级。',
+          'zh-CN':
+            'Hibernate 自动建表永久关闭，H2 V1–V18 与 PG V1–V8 永久冻结，V19–V21 / PG V9–V11 增量平滑升级。',
           'en-US':
-            'Hibernate auto-DDL is disabled; append-only V1–V18 migrations guarantee clean upgrades.'
+            'Hibernate auto-DDL is disabled; H2 V1–V18 and PG V1–V8 are permanently frozen, with incremental V19–V21 / PG V9–V11 upgrades.'
         }
       },
       {
@@ -85,23 +87,20 @@ export const ARCHITECTURE_SUB_TOPICS = [
         codeRefs: ['ArchitectureGuardTest.java', 'RunEvidenceRecordService.java']
       },
       flyway: {
-        label: { 'zh-CN': 'Flyway V1–V18 + H2 文件库', 'en-US': 'Flyway V1–V18 + H2 DB' },
-        role: { 'zh-CN': '版本演进', 'en-US': 'Schema Versioning' },
+        label: { 'zh-CN': 'Flyway H2 V1–V21 / PG V1–V11', 'en-US': 'Flyway H2 V1–V21 / PG V1–V11' },
+        role: { 'zh-CN': '版本演进（108 表）', 'en-US': 'Schema Versioning (108 Tables)' },
         tone: 'purple',
         intent: {
           'zh-CN':
-            'V1–V6 奠定玻璃盒与双语基线；V7 并行反思与上下文、V8 审批单、V9 三层记忆、V10 MCP 注册表、V11 评测批次、V12 Hub 与自定义集、V13 知识库与向量、V14 查询索引、V15 思考链、V16 分支运行、V17 外部 Trace、V18 同任务迭代轮次。',
+            'H2 V1–V18（PG V1–V8）奠定 98 张历史基线表并永久冻结；V19（PG V9）新增私有工坊双摘要与凭据撤销，V20（PG V10）新增工作流蓝图复合外键与幂等表，V21（PG V11）新增逐边归因与载荷清理凭证表。',
           'en-US':
-            'V1–V6 establish glass-box & i18n; V7 parallel/reflection/context, V8 approvals, V9 layered memory, V10 MCP registry, V11 Eval Lab runs, V12 Hub & custom datasets, V13 knowledge/vector, V14 query indexes, V15 reasoning chains, V16 forked runs, V17 external traces, V18 per-task iteration rounds.'
+            'H2 V1–V18 (PG V1–V8) freezes the 98-table baseline; V19 (PG V9) adds dual-digest approvals & secret revocation, V20 (PG V10) adds blueprint composite FKs & launch idempotency, and V21 (PG V11) adds per-edge attribution & purge proofs.'
         },
         codeRefs: [
-          'V7__parallel_reflection_and_context.sql',
-          'V10__mcp_server_registry.sql',
-          'V11__eval_lab_v2.sql',
-          'V12__eval_hub_and_datasets.sql',
-          'V16__run_forks.sql',
-          'V17__external_traces.sql',
-          'V18__run_iterations.sql'
+          'V19__v7_private_agent_studio.sql',
+          'V20__v7_workflow_blueprints.sql',
+          'V21__v7_handoff_context_attributions.sql',
+          'SchemaSegmentUpgradeTest.java'
         ]
       }
     }

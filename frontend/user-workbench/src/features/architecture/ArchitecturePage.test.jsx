@@ -3,8 +3,15 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ArchitectureCanvas from './ArchitectureCanvas';
 import ArchitectureLensButton from './ArchitectureLensButton';
+import ArchitecturePage from './ArchitecturePage';
 import { ALL_ARCHITECTURE_TOPICS } from './architectureCatalog';
 import { I18nProvider } from '../../i18n/I18nProvider';
+
+vi.mock('../../api/agents', () => ({
+  agentsApi: {
+    catalog: vi.fn().mockResolvedValue([])
+  }
+}));
 
 function renderWithProviders(ui, { locale = 'zh-CN' } = {}) {
   window.localStorage.setItem('agent_studio_locale', locale);
@@ -16,14 +23,24 @@ function renderWithProviders(ui, { locale = 'zh-CN' } = {}) {
 }
 
 describe('Architecture visualization', () => {
-  it('renders all 16 architecture topics (8 main + 8 deep-dive) without crashing', () => {
-    expect(ALL_ARCHITECTURE_TOPICS.length).toBe(16);
+  it('renders all 20 architecture topics (9 main + 11 deep-dive) without crashing', () => {
+    expect(ALL_ARCHITECTURE_TOPICS.length).toBe(20);
     for (const topic of ALL_ARCHITECTURE_TOPICS) {
       const { unmount } = renderWithProviders(<ArchitectureCanvas topicId={topic.id} />);
       expect(screen.getByText(topic.title['zh-CN'])).toBeInTheDocument();
       expect(screen.getByTestId('architecture-node-spotlight')).toBeInTheDocument();
       unmount();
     }
+  });
+
+  it('renders safety boundary controls, class map, and compatibility cards on topic 09', () => {
+    renderWithProviders(<ArchitectureCanvas topicId="production-safety-boundaries" />);
+    const outboundLayer = screen.getByRole('button', { name: '出站套接字固定与凭据零泄露' });
+    fireEvent.click(outboundLayer);
+    const spotlight = screen.getByTestId('architecture-node-spotlight');
+    expect(spotlight).toHaveTextContent('本防线落地的安全控制');
+    expect(spotlight).toHaveTextContent('PinnedOutboundHttpClient');
+    expect(spotlight).toHaveTextContent('向后与单机兼容策略');
   });
 
   it('switches node spotlight when clicking a diagram gate in Tool Gateway', () => {
@@ -56,6 +73,17 @@ describe('Architecture visualization', () => {
     const trigger = screen.getByRole('button', { name: /Handoff Envelope/i });
     fireEvent.click(trigger);
     expect(screen.getByText('Handoff Envelope & Verification')).toBeInTheDocument();
-    expect(screen.getByText('Explore all 16 diagrams in Architecture Atlas')).toBeInTheDocument();
+    expect(screen.getByText('Explore all 20 diagrams in Architecture Atlas')).toBeInTheDocument();
+  });
+
+  it('switches ArchitecturePage between static, internals inventory, and jumps back to highlighted node', () => {
+    renderWithProviders(<ArchitecturePage />);
+    fireEvent.click(screen.getByTestId('architecture-mode-internals'));
+    expect(screen.getByTestId('architecture-internals-mode')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '查看 09 安全边界全景图' }));
+    expect(screen.getByTestId('architecture-node-spotlight')).toHaveTextContent(
+      'EffectiveToolGrant'
+    );
   });
 });
