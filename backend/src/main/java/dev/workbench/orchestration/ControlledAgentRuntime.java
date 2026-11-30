@@ -43,6 +43,8 @@ final class ControlledAgentRuntime implements AgentRuntime {
   private final ApplicationEventPublisher publisher;
   /** 交接归因旁路；null 表示当前装配未启用归因回写。 */
   private final dev.workbench.store.HandoffAttributionStore attributions;
+  /** 依赖节点 → 该边完整正文；仅用于首调逐边精确归因，不落库。 */
+  private final java.util.Map<String, String> handoffTexts;
   private AgentAssemblySnapshot.Components assembly;
   private CostService.Reservation costReservation = CostService.Reservation.NONE;
   /** 正文与思考链各持独立的有状态脱敏器：跨帧敏感串不会从两帧缝隙里漏出去。 */
@@ -242,6 +244,42 @@ final class ControlledAgentRuntime implements AgentRuntime {
       ApplicationEventPublisher publisher,
       String hitlNodeId,
       dev.workbench.store.HandoffAttributionStore attributions) {
+    this(
+        runId,
+        agentId,
+        control,
+        assemblyRecords,
+        runs,
+        evidence,
+        nodePolicy,
+        costs,
+        authorization,
+        traces,
+        locale,
+        approvals,
+        publisher,
+        hitlNodeId,
+        attributions,
+        java.util.Map.of());
+  }
+
+  ControlledAgentRuntime(
+      String runId,
+      String agentId,
+      RunControl control,
+      AgentAssemblyRecordService assemblyRecords,
+      RunStateStore runs,
+      RunEvidenceRecordService evidence,
+      RunControl.NodePolicy nodePolicy,
+      CostService costs,
+      WorkspaceAuthorizationService authorization,
+      GlassboxTraceStore traces,
+      String locale,
+      ToolApprovalService approvals,
+      ApplicationEventPublisher publisher,
+      String hitlNodeId,
+      dev.workbench.store.HandoffAttributionStore attributions,
+      java.util.Map<String, String> handoffTexts) {
     this.runId = Objects.requireNonNull(runId);
     this.agentId = Objects.requireNonNull(agentId);
     this.control = Objects.requireNonNull(control);
@@ -260,6 +298,7 @@ final class ControlledAgentRuntime implements AgentRuntime {
             ? (nodePolicy == null ? null : nodePolicy.nodeId().toString())
             : hitlNodeId;
     this.attributions = attributions;
+    this.handoffTexts = handoffTexts == null ? java.util.Map.of() : java.util.Map.copyOf(handoffTexts);
   }
 
   /** 首次模型调用后按摘录命中回写交接归因；没有归因存储时静默跳过。 */
@@ -284,7 +323,7 @@ final class ControlledAgentRuntime implements AgentRuntime {
     UUID callId = control.currentModelCallId(agentId);
     if (callId == null) return;
     try {
-      attributions.bindFirstModelCall(agentId, callId.toString(), promptText);
+      attributions.bindFirstModelCall(agentId, callId.toString(), promptText, handoffTexts);
     } catch (RuntimeException ignored) {
       // 归因是旁路证据：写入失败不能打断模型调用。
     }

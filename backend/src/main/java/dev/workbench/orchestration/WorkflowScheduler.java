@@ -643,6 +643,13 @@ class WorkflowScheduler {
             spec == null ? List.of() : spec.acceptanceCriteria(),
             iterationSection);
     String id = attempt.agentId();
+    var handoffTexts = new java.util.LinkedHashMap<String, String>();
+    for (var dependency : attempt.dependencies()) {
+      if (dependency.kind() == dev.workbench.framework.workflow.plan.PlanNodeKind.SYSTEM_CHECK)
+        continue;
+      if (dependency.result() == null || dependency.result().isBlank()) continue;
+      handoffTexts.put(dependency.dependencyNodeId().toString(), dependency.result());
+    }
     var request =
         new AgentExecutionRequest(
                 node.role(),
@@ -670,7 +677,8 @@ class WorkflowScheduler {
                     approvals,
                     publisher,
                     node.id().toString(),
-                    attributions),
+                    attributions,
+                    handoffTexts),
                 node.definitionRef(),
                 node.definitionSha256(),
                 writeFiles)

@@ -107,6 +107,35 @@ public class HandoffAttributionStore {
     return new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
   }
 
+  /**
+   * 逐边精确判定：优先用该边**完整正文**命中，而不是 200 字摘录。
+   *
+   * <p>同前缀双上游各查各的正文，互不串边；未整体命中时用最长可命中前缀逼近压缩保留量，
+   * 其余边一律 0，绝不用别的边的字符数顶替。
+   */
+  static FirstCallDecision decideFirstCall(String fullText, String excerpt, String promptText) {
+    if (promptText == null || promptText.isBlank())
+      return new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+    if (fullText == null || fullText.isBlank()) return decideFirstCall(excerpt, promptText);
+    if (promptText.contains(fullText))
+      return new FirstCallDecision("INJECTED_FULL", fullText.length());
+    int low = 1;
+    int high = fullText.length() - 1;
+    int best = 0;
+    while (low <= high) {
+      int middle = (low + high) >>> 1;
+      if (promptText.contains(fullText.substring(0, middle))) {
+        best = middle;
+        low = middle + 1;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return best > 0
+        ? new FirstCallDecision("INJECTED_COMPACTED", best)
+        : new FirstCallDecision("DROPPED_BY_COMPACTION", 0);
+  }
+
   /** 兼容旧断言：只返回状态。 */
   static String decideFirstCallStatus(String excerpt, String promptText) {
     return decideFirstCall(excerpt, promptText).status();
@@ -120,6 +149,19 @@ public class HandoffAttributionStore {
    * 估算 token 以「4 字符约 1 token」的保守换算写入 {@code estimated_tokens}，仅用于展示量级。
    */
   public int bindFirstModelCall(String agentId, String modelCallId, String promptText) {
+    return bindFirstModelCall(agentId, modelCallId, promptText, java.util.Map.of());
+  }
+
+  /**
+   * 逐边绑定：{@code fullTexts} 为依赖节点 → 该边完整正文；缺失时回退摘录判定。
+   *
+   * <p>只推进仍为 {@code ACCEPTED_NO_MODEL_CALL} 的行，重复调用不覆盖首调。
+   */
+  public int bindFirstModelCall(
+      String agentId,
+      String modelCallId,
+      String promptText,
+      java.util.Map<String, String> fullTexts) {
     if (agentId == null || modelCallId == null) return 0;
     var attempts =
         jdbc.queryForList(
@@ -129,7 +171,9 @@ public class HandoffAttributionStore {
     int updated = 0;
     for (var row : attributionsById(attemptId)) {
       if (!"ACCEPTED_NO_MODEL_CALL".equals(row.status())) continue;
-      var decision = decideFirstCall(row.excerptPreview(), promptText);
+      String fullText =
+          fullTexts == null ? null : fullTexts.get(row.dependencyNodeId());
+      var decision = decideFirstCall(fullText, row.excerptPreview(), promptText);
       int injected = "INJECTED_FULL".equals(decision.status()) ? row.rawChars() : decision.injectedChars();
       updated +=
           jdbc.update(

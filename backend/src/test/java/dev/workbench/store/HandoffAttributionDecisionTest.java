@@ -1,63 +1,57 @@
 package dev.workbench.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import org.junit.jupiter.api.Test;
 
-/** 首调归因判定的纯函数：摘录裁剪与「完整注入 / 被压缩丢弃」两种可靠结论。 */
+/** 逐边精确归因：同前缀双上游各查各的完整正文，不再用 200 字摘录互相串边。 */
 class HandoffAttributionDecisionTest {
-  @Test
-  void excerptIsMaskedBeforeTruncation() {
-    String json =
-        "{\"api_key\":\"sk-live-1234567890\",\"Authorization\":\"Bearer tok-abcdef\","
-            + "\"note\":\"ok\"}";
-    String masked = HandoffAttributionStore.excerpt(json);
-    org.junit.jupiter.api.Assertions.assertFalse(masked.contains("sk-live-1234567890"));
-    org.junit.jupiter.api.Assertions.assertFalse(masked.contains("tok-abcdef"));
-    org.junit.jupiter.api.Assertions.assertTrue(masked.contains("***MASKED***"));
-
-    String text = "Authorization: Bearer sk-test-abcdef\n其余正文";
-    String textMasked = HandoffAttributionStore.excerpt(text);
-    org.junit.jupiter.api.Assertions.assertFalse(textMasked.contains("sk-test-abcdef"));
+  private static String excerptOf(String text) {
+    return text.length() <= 200 ? text : text.substring(0, 200);
   }
 
   @Test
-  void excerptIsTrimmedAndCapped() {
-    assertNull(HandoffAttributionStore.excerpt(null));
-    assertNull(HandoffAttributionStore.excerpt("   "));
-    assertEquals("abc", HandoffAttributionStore.excerpt("  abc  "));
-    assertEquals(200, HandoffAttributionStore.excerpt("x".repeat(500)).length());
+  void samePrefixUpstreamsDoNotShareFullAttribution() {
+    String prefix = "A".repeat(300);
+    String first = prefix + "END-FIRST";
+    String second = prefix + "TAIL-SECOND";
+    String prompt = "前置上下文\n" + first + "\n结束";
+    var firstDecision =
+        HandoffAttributionStore.decideFirstCall(first, excerptOf(first), prompt);
+    var secondDecision =
+        HandoffAttributionStore.decideFirstCall(second, excerptOf(second), prompt);
+    assertEquals("INJECTED_FULL", firstDecision.status());
+    assertEquals(first.length(), firstDecision.injectedChars());
+    assertNotEquals("INJECTED_FULL", secondDecision.status(), "另一条边不得因同前缀被判全量");
+    assertEquals("INJECTED_COMPACTED", secondDecision.status());
+    assertEquals(300, secondDecision.injectedChars(), "只保留真正出现在提示词里的前缀");
   }
 
   @Test
-  void fullInjectionWhenPromptContainsExcerpt() {
-    assertEquals(
-        "INJECTED_FULL",
-        HandoffAttributionStore.decideFirstCallStatus("前置结果正文", "系统提示\n前置结果正文\n用户目标"));
+  void longTextPresenceIsDecidedByFullBodyNotTwoHundredCharExcerpt() {
+    String full = "X".repeat(500);
+    String prompt = "只有摘录：" + excerptOf(full);
+    var decision = HandoffAttributionStore.decideFirstCall(full, excerptOf(full), prompt);
+    assertEquals("INJECTED_COMPACTED", decision.status());
+    assertEquals(200, decision.injectedChars());
+  }
+
+  @Test
+  void droppedEdgeHasZeroCharactersAndZeroTokens() {
     var decision =
-        HandoffAttributionStore.decideFirstCall("前置结果正文", "系统提示\n前置结果正文\n用户目标");
-    assertEquals(6, decision.injectedChars());
-    assertEquals(2, decision.estimatedTokens(), "按 4 字符约 1 token 向上取整");
+        HandoffAttributionStore.decideFirstCall("完整正文", "完整正", "提示词里没有这条边");
+    assertEquals("DROPPED_BY_COMPACTION", decision.status());
+    assertEquals(0, decision.injectedChars());
+    assertEquals(0, decision.estimatedTokens());
   }
 
   @Test
-  void partiallyRetainedExcerptIsCompactedNotDropped() {
-    String excerpt = "长".repeat(200);
-    String prompt = "系统提示\n" + excerpt.substring(0, 80) + "\n用户目标";
-    var decision = HandoffAttributionStore.decideFirstCall(excerpt, prompt);
-    assertEquals("INJECTED_COMPACTED", decision.status(), "只保留可见前缀时应判为部分注入");
-    assertEquals(80, decision.injectedChars(), "保留量按最长命中前缀近似");
-    assertEquals(20, decision.estimatedTokens());
-  }
-
-  @Test
-  void droppedWhenExcerptMissingOrUnavailable() {
-    assertEquals(
-        "DROPPED_BY_COMPACTION",
-        HandoffAttributionStore.decideFirstCallStatus("前置结果正文", "只保留了目标"));
-    assertEquals("DROPPED_BY_COMPACTION", HandoffAttributionStore.decideFirstCallStatus(null, "任意"));
-    assertEquals("DROPPED_BY_COMPACTION", HandoffAttributionStore.decideFirstCallStatus("摘录", "  "));
-    assertEquals(0, HandoffAttributionStore.decideFirstCall(null, "任意").estimatedTokens());
+  void exactFullBodyMatchKeepsWholeCharacterCount() {
+    String full = "Y".repeat(1234);
+    var decision = HandoffAttributionStore.decideFirstCall(full, excerptOf(full), full + "\n");
+    assertEquals("INJECTED_FULL", decision.status());
+    assertEquals(1234, decision.injectedChars());
+    assertEquals(309, decision.estimatedTokens(), "4 字符≈1 token 向上取整");
   }
 }
