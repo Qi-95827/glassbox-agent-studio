@@ -323,7 +323,7 @@ class BlueprintLaunchIntegrationTest {
     var detail =
         handoffs.detail(launched.runId(), from, to, "AGENT", occurrence.receiverId());
     assertEquals("LEGACY_ESTIMATE_ONLY", detail.receiver().values().get("attribution"));
-    assertEquals("NOT_APPLICABLE", detail.receiver().values().get("payloadAvailability"));
+    assertEquals("UNAVAILABLE", detail.receiver().values().get("payloadAvailability"));
     assertTrue(
         detail.receiver().notes().stream().anyMatch(note -> note.contains("历史运行缺少上下文归因行")),
         "历史降级必须显式说明：" + detail.receiver().notes());

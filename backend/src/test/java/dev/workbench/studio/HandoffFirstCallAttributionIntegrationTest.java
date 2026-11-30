@@ -211,4 +211,32 @@ class HandoffFirstCallAttributionIntegrationTest {
         "已绑定调用但既无载荷也无清理凭证时必须判为不可用，不能误判 AVAILABLE");
   }
 
+  @Test
+  void claimedButNotYetCalledIsNotApplicableNotUnavailable() throws Exception {
+    String runId = launchTwoNodeBlueprint();
+    assertEquals("COMPLETED", awaitTerminal(runId));
+    jdbc.update(
+        "UPDATE workflow_handoff_context_attributions SET model_call_id = NULL,"
+            + " attribution_status = 'ACCEPTED_NO_MODEL_CALL', injected_chars = 0,"
+            + " estimated_tokens = 0, excerpt_preview = NULL WHERE run_id = ?",
+        runId);
+    var nodes = plans.find(runId);
+    var analyze =
+        nodes.stream().filter(node -> "analyze".equals(node.key())).findFirst().orElseThrow();
+    var review =
+        nodes.stream().filter(node -> "review".equals(node.key())).findFirst().orElseThrow();
+    var edge = handoffs.occurrences(runId, analyze.id().toString(), review.id().toString());
+    var detail =
+        handoffs.detail(
+            runId,
+            analyze.id().toString(),
+            review.id().toString(),
+            "AGENT",
+            edge.getFirst().receiverId());
+    assertEquals(
+        "NOT_APPLICABLE",
+        detail.receiver().values().get("payloadAvailability"),
+        "已认领但尚未首调时必须为 NOT_APPLICABLE，不能误报不可用");
+  }
+
 }

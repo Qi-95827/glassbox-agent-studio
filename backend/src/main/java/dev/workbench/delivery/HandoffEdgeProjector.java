@@ -231,14 +231,18 @@ public class HandoffEdgeProjector {
                     "SELECT COUNT(*) > 0 FROM model_call_payloads WHERE model_call_id = ?",
                     Boolean.class,
                     modelCallId));
-    // 四态判定：有载荷 → 可查看；无载荷但命中清理凭证 → 已清理；已绑定调用却无载荷也无凭证 → 不可用。
+    // 四态判定：缺归因行的历史运行不可判定载荷；已认领未首调才是 NOT_APPLICABLE；
+    // 有载荷 → 可查看；无载荷但命中清理凭证 → 已清理；已绑定调用却无载荷也无凭证 → 不可用。
     String availability;
-    if (modelCallId == null) availability = "NOT_APPLICABLE";
+    if (attribution == null) availability = "UNAVAILABLE";
+    else if (modelCallId == null) availability = "NOT_APPLICABLE";
     else if (hasPayload) availability = "AVAILABLE";
     else if (purged) availability = "PAYLOAD_PURGED";
     else availability = "UNAVAILABLE";
     receiver.put("payloadAvailability", availability);
-    if ("UNAVAILABLE".equals(availability))
+    if (attribution == null)
+      receiverNotes.add("历史运行缺少上下文归因行，无法判定载荷可用性。");
+    else if ("UNAVAILABLE".equals(availability))
       receiverNotes.add("已绑定模型调用但载荷不可用，且没有清理凭证；请检查轨迹保留策略。");
 
     var platform = new LinkedHashMap<String, Object>();
