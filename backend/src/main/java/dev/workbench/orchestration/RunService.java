@@ -62,7 +62,7 @@ public class RunService
         launch.message(),
         launch.plan(),
         launch.workspaceScope(),
-        null);
+        launch.pricing());
     // 只登记「提交后派发」：事务回滚（含并发幂等冲突）时不得派发任何执行。
     dispatcher.dispatchAfterCommit(launch.runId().toString());
   }

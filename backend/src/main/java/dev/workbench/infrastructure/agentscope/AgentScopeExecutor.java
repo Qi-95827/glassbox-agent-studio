@@ -213,8 +213,8 @@ public class AgentScopeExecutor implements AgentExecutor {
             fileScopes.size(),
             writeFiles.size(),
             request.writeEnabled());
-    var effectiveMode =
-        assembly.modelOverride() == null ? request.modelMode() : assembly.modelOverride();
+    // 调度器已按「节点覆盖 > 私有 FIXED > 任务级」解析并冻结最终模型；这里直接消费，禁止反向覆盖。
+    var effectiveMode = request.modelMode();
     var effectiveRequest = request.withModelMode(effectiveMode);
     AtomicReference<RuntimeException> failure = new AtomicReference<>();
     AgentDefinition definition = assembly.definition();

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -45,6 +46,8 @@ class BlueprintLaunchServiceTest {
   private AgentDefinitionCatalog definitions;
   private BlueprintRunLauncher launcher;
   private dev.workbench.modelconnection.ModelConnectionService connections;
+  private dev.workbench.privateagent.PrivateAgentCatalog privateAgents;
+  private dev.workbench.task.CostService costs;
   private BlueprintLaunchService service;
   private StudioStore.LaunchRow captured;
 
@@ -57,6 +60,8 @@ class BlueprintLaunchServiceTest {
     definitions = mock(AgentDefinitionCatalog.class);
     launcher = mock(BlueprintRunLauncher.class);
     connections = mock(dev.workbench.modelconnection.ModelConnectionService.class);
+    privateAgents = mock(dev.workbench.privateagent.PrivateAgentCatalog.class);
+    costs = mock(dev.workbench.task.CostService.class);
     var scopes = mock(ExecutionScopeResolver.class);
     when(scopes.current()).thenReturn(ExecutionScope.LOCAL);
     when(workspaces.listOwned()).thenReturn(List.of());
@@ -95,6 +100,8 @@ class BlueprintLaunchServiceTest {
                 dev.workbench.store.RunRecordReadPort.class,
                 org.mockito.Mockito.RETURNS_DEEP_STUBS),
             connections,
+            privateAgents,
+            costs,
             new org.springframework.transaction.support.TransactionTemplate(
                 mock(org.springframework.transaction.PlatformTransactionManager.class)),
             json);
@@ -229,6 +236,156 @@ class BlueprintLaunchServiceTest {
         List.of(nodes),
         List.of(),
         List.of());
+  }
+
+  private static Node privateNode(
+      String key, int version, BlueprintModels.ModelOverride override) {
+    return new Node(
+        key,
+        "私有节点",
+        "code",
+        "private",
+        "pa-1",
+        version,
+        List.of(),
+        List.of(),
+        List.of(),
+        null,
+        override,
+        true,
+        0,
+        0);
+  }
+
+  private Node withBudget(Node node, Integer modelCalls, Integer toolCalls) {
+    return new Node(
+        node.key(),
+        node.label(),
+        node.semanticRole(),
+        node.agentKind(),
+        node.definitionId(),
+        node.definitionVersion(),
+        node.readPatterns(),
+        node.writePatterns(),
+        node.outputs(),
+        new BlueprintModels.Budget(modelCalls, toolCalls),
+        node.modelOverride(),
+        node.breakpointBefore(),
+        node.posX(),
+        node.posY());
+  }
+
+  private void privateVersion(String defaultBudget) {
+    var version = mock(dev.workbench.persistence.entity.PrivateAgentVersionEntity.class);
+    when(version.getDefaultBudgetJson()).thenReturn(defaultBudget);
+    when(privateAgents.version(any(), any())).thenReturn(version);
+  }
+
+  private static Draft singleNodeSnapshot(Node node) {
+    return new Draft("纯文本蓝图", "测试", "TEXT_ONLY", 1, List.of(node), List.of(), List.of());
+  }
+
+  @Test
+  void nodeModelOverrideBeatsPrivateFixedModel() {
+    privateVersion(null);
+    when(privateAgents.fixedModelMode(any()))
+        .thenReturn(java.util.Optional.of(dev.workbench.domain.ModelMode.MOCK));
+    version(singleNodeSnapshot(privateNode("code", 1, new BlueprintModels.ModelOverride("deepseek", null))));
+    var captured = org.mockito.ArgumentCaptor.forClass(BlueprintRunLauncher.Launch.class);
+    service.launch("bp-1", 1, request("req-fixed", "目标"));
+    verify(launcher).launch(captured.capture());
+    assertEquals(
+        "deepseek",
+        captured.getValue().plan().modelOverrides().get("code").mode(),
+        "显式节点覆盖必须胜过私有 FIXED");
+  }
+
+  @Test
+  void budgetFieldsMergeWithPrivateAgentDefault() {
+    privateVersion("{\"maxModelCalls\":5,\"maxToolCalls\":7}");
+    when(privateAgents.fixedModelMode(any())).thenReturn(java.util.Optional.empty());
+    version(singleNodeSnapshot(withBudget(privateNode("code", 1, null), 3, null)));
+    var captured = org.mockito.ArgumentCaptor.forClass(BlueprintRunLauncher.Launch.class);
+    service.launch("bp-1", 1, request("req-budget", "目标"));
+    verify(launcher).launch(captured.capture());
+    var budget = captured.getValue().plan().nodeBudgets().get("code");
+    assertEquals(3, budget.maxModelCalls(), "节点字段覆盖默认预算");
+    assertEquals(7, budget.maxToolCalls(), "未覆盖字段继承默认预算");
+  }
+
+  @Test
+  void byokPricingIsFrozenAndPassedToPersisterPort() {
+    version(textOnlySnapshot());
+    var reviewer =
+        new Node(
+            "review", "审查", "reviewer", "REVIEWER", "builtin-reviewer", null,
+            List.of(), List.of(), List.of(), null,
+            new BlueprintModels.ModelOverride("user", "conn-1"), false, 0, 0);
+    var nodes = new java.util.ArrayList<>(textOnlySnapshot().nodes());
+    nodes.add(reviewer);
+    version(
+        new Draft("纯文本蓝图", "测试", "TEXT_ONLY", 1, List.copyOf(nodes), List.of(), List.of()));
+    when(connections.requireEnabledOwned("conn-1")).thenReturn("conn-1");
+    var pricing =
+        new dev.workbench.planning.BudgetPricing(
+            1_000_000L,
+            List.of(
+                new dev.workbench.planning.BudgetPricing.ModelPrice(
+                    dev.workbench.domain.ModelKind.USER_CONNECTION, "price-1", "USD")));
+    when(costs.requireBudgetPricing(any(), anyLong())).thenReturn(pricing);
+    var captured = org.mockito.ArgumentCaptor.forClass(BlueprintRunLauncher.Launch.class);
+    service.launch("bp-1", 1, request("req-price", "目标"));
+    verify(launcher).launch(captured.capture());
+    assertEquals(pricing, captured.getValue().pricing(), "冻结定价必须传给物化端口");
+    assertEquals(
+        "user",
+        captured.getValue().plan().modelOverrides().get("review").mode(),
+        "BYOK 覆盖必须冻结进计划");
+  }
+
+  @Test
+  void disabledOwnConnectionIs422ButForeignIs404() {
+    version(textOnlySnapshot());
+    var reviewer =
+        new Node(
+            "review", "审查", "reviewer", "REVIEWER", "builtin-reviewer", null,
+            List.of(), List.of(), List.of(), null,
+            new BlueprintModels.ModelOverride("user", "conn-x"), false, 0, 0);
+    var nodes = new java.util.ArrayList<>(textOnlySnapshot().nodes());
+    nodes.add(reviewer);
+    version(
+        new Draft("纯文本蓝图", "测试", "TEXT_ONLY", 1, List.copyOf(nodes), List.of(), List.of()));
+    when(connections.requireEnabledOwned("conn-x"))
+        .thenThrow(new IllegalStateException("连接未启用"));
+    var disabled =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> service.launch("bp-1", 1, request("req-disabled", "目标")));
+    assertEquals(422, disabled.getStatusCode().value(), "本人连接禁用是参数问题");
+
+    Mockito.reset(connections);
+    when(connections.requireEnabledOwned("conn-x"))
+        .thenThrow(new org.springframework.dao.EmptyResultDataAccessException(1));
+    var foreign =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> service.launch("bp-1", 1, request("req-foreign", "目标")));
+    assertEquals(404, foreign.getStatusCode().value(), "不存在/外属连接统一 404");
+    verify(launcher, never()).launch(any());
+  }
+
+  @Test
+  void hostDeepseekRequiresLegacyKeyEligibility() {
+    version(textOnlySnapshot());
+    Mockito.doThrow(new dev.workbench.auth.AuthService.AccessDeniedException("宿主密钥仅限管理员"))
+        .when(connections)
+        .requireLegacyKeyAccess();
+    var request =
+        new LaunchRequest(null, "目标", "deepseek", null, "req-host", List.of(), List.of());
+    assertThrows(
+        dev.workbench.auth.AuthService.AccessDeniedException.class,
+        () -> service.launch("bp-1", 1, request));
+    verify(launcher, never()).launch(any());
   }
 
   @Test

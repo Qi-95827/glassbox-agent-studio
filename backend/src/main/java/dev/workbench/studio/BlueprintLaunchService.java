@@ -8,6 +8,7 @@ import dev.workbench.domain.RunLimits;
 import dev.workbench.domain.Scenario;
 import dev.workbench.domain.TaskDefinition;
 import dev.workbench.domain.TaskEntryKind;
+import dev.workbench.persistence.entity.PrivateAgentVersionEntity;
 import dev.workbench.framework.agent.definition.AgentDefinitionCatalog;
 import dev.workbench.framework.agent.definition.AgentDefinitionRef;
 import dev.workbench.framework.workflow.plan.CandidateRunPlan;
@@ -52,6 +53,8 @@ public class BlueprintLaunchService {
   private final dev.workbench.store.RunRecordReadPort records;
   /** BYOK 连接复核：user 覆盖必须在启动前确认已启用且归属当前用户。 */
   private final dev.workbench.modelconnection.ModelConnectionService connections;
+  private final dev.workbench.privateagent.PrivateAgentCatalog privateAgents;
+  private final dev.workbench.task.CostService costs;
   /** 启动事务边界：物化、幂等记录与派发注册必须在同一事务内。 */
   private final org.springframework.transaction.support.TransactionTemplate transactions;
   private final ObjectMapper json;
@@ -66,6 +69,8 @@ public class BlueprintLaunchService {
       BlueprintRunLauncher launcher,
       dev.workbench.store.RunRecordReadPort records,
       dev.workbench.modelconnection.ModelConnectionService connections,
+      dev.workbench.privateagent.PrivateAgentCatalog privateAgents,
+      dev.workbench.task.CostService costs,
       org.springframework.transaction.support.TransactionTemplate transactions,
       ObjectMapper json) {
     this.blueprints = blueprints;
@@ -77,6 +82,8 @@ public class BlueprintLaunchService {
     this.launcher = launcher;
     this.records = records;
     this.connections = connections;
+    this.privateAgents = privateAgents;
+    this.costs = costs;
     this.transactions = transactions;
     this.json = json;
   }
@@ -133,14 +140,22 @@ public class BlueprintLaunchService {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "写入蓝图必须指定工作区。");
     var expanded = expand(snapshot, workspaceId);
     requireDisjointWrites(expanded);
-    requireOwnedModelConnections(snapshot);
+    var resolved = resolveModelsAndBudgets(snapshot, request);
     var prepared =
         authorizations.prepare(
             workspaceId,
             expanded.allFiles(),
             List.of(),
             List.of());
-    var plan = plan(snapshot, expanded, scopeType, blueprintId, version, versionRow.graphSha256());
+    var plan =
+        plan(
+            snapshot,
+            expanded,
+            resolved,
+            scopeType,
+            blueprintId,
+            version,
+            versionRow.graphSha256());
     var task =
         task(
             request,
@@ -156,6 +171,7 @@ public class BlueprintLaunchService {
             DEFAULT_LIMITS,
             plan,
             prepared,
+            resolved.pricing(),
             "蓝图「" + snapshot.name() + "」v" + version + " 已按工作区展开并启动。"));
     if (idempotent) {
       store.insertLaunch(
@@ -294,7 +310,13 @@ public class BlueprintLaunchService {
   }
 
   private CandidateRunPlan plan(
-      Draft snapshot, Expanded expanded, String scopeType, String blueprintId, int version, String graphSha256) {
+      Draft snapshot,
+      Expanded expanded,
+      Resolved resolved,
+      String scopeType,
+      String blueprintId,
+      int version,
+      String graphSha256) {
     var nodes = new ArrayList<CandidateRunPlan.Node>();
     var dependencies = dependencyMap(snapshot);
     for (var node : snapshot.nodes()) {
@@ -324,15 +346,7 @@ public class BlueprintLaunchService {
                     new dev.workbench.framework.workflow.plan.RevisionEdge(
                         edge.reviewer(), edge.target(), edge.maxRevisions()))
             .toList();
-    var budgets = new LinkedHashMap<String, CandidateRunPlan.NodeBudget>();
-    for (var node : snapshot.nodes()) {
-      var budget = node.budget();
-      if (budget == null) continue;
-      if (budget.maxModelCalls() == null && budget.maxToolCalls() == null) continue;
-      budgets.put(
-          node.key(),
-          new CandidateRunPlan.NodeBudget(budget.maxModelCalls(), budget.maxToolCalls()));
-    }
+    var budgets = resolved.budgets();
     var contracts = new ArrayList<CandidateRunPlan.EdgeContract>();
     for (var edge : snapshot.edges()) {
       if (edge.handoffContract() == null) continue;
@@ -346,14 +360,6 @@ public class BlueprintLaunchService {
               contractJson,
               dev.workbench.framework.tool.CanonicalJson.sha256(contractJson)));
     }
-    var modelOverrides = new LinkedHashMap<String, CandidateRunPlan.ModelOverride>();
-    for (var node : snapshot.nodes()) {
-      var override = node.modelOverride();
-      if (override == null || override.mode() == null || override.mode().isBlank()) continue;
-      modelOverrides.put(
-          node.key(),
-          new CandidateRunPlan.ModelOverride(override.mode(), override.connectionId()));
-    }
     return new CandidateRunPlan(
         2,
         BlueprintGraph.digest(json, snapshot),
@@ -361,33 +367,142 @@ public class BlueprintLaunchService {
         revisionEdges,
         scopeType,
         snapshot.maxAttempts() == null ? 2 : snapshot.maxAttempts(),
-        Map.copyOf(budgets),
+        resolved.budgets(),
         List.copyOf(contracts),
         new CandidateRunPlan.Source(blueprintId, version, graphSha256),
-        Map.copyOf(modelOverrides));
+        resolved.modelOverrides());
+  }
+
+  /** 启动期冻结结果：逐节点最终模型、预算与整次运行的定价。 */
+  private record Resolved(
+      Map<String, CandidateRunPlan.ModelOverride> modelOverrides,
+      Map<String, CandidateRunPlan.NodeBudget> budgets,
+      dev.workbench.planning.BudgetPricing pricing) {}
+
+  /**
+   * 逐节点解析最终生效模型并合并预算：
+   * {@code node.modelOverride > privateAgent.FIXED > launchRequest.model}。
+   *
+   * <p>BYOK：连接不存在或不属于当前用户 → 404；本人连接被禁用 → 422；宿主全局 deepseek 需管理员/历史领取资格。
+   * 定价只对 BYOK 组合冻结（mock/宿主 deepseek 不产生计费预留）。
+   */
+  private Resolved resolveModelsAndBudgets(Draft snapshot, LaunchRequest request) {
+    String taskMode =
+        request.modelMode() == null || request.modelMode().isBlank()
+            ? "mock"
+            : request.modelMode().strip().toLowerCase(Locale.ROOT);
+    var overrides = new LinkedHashMap<String, CandidateRunPlan.ModelOverride>();
+    var budgets = new LinkedHashMap<String, CandidateRunPlan.NodeBudget>();
+    var kinds = new LinkedHashSet<dev.workbench.domain.ModelKind>();
+    for (var node : snapshot.nodes()) {
+      var privateVersion = privateVersion(node);
+      Integer defaultModelCalls = null;
+      Integer defaultToolCalls = null;
+      if (privateVersion != null) {
+        var budget = parseDefaultBudget(privateVersion.getDefaultBudgetJson(), node.key());
+        defaultModelCalls = budget.maxModelCalls();
+        defaultToolCalls = budget.maxToolCalls();
+      }
+      Integer modelCalls =
+          node.budget() == null ? null : node.budget().maxModelCalls();
+      Integer toolCalls =
+          node.budget() == null ? null : node.budget().maxToolCalls();
+      Integer mergedModelCalls = modelCalls != null ? modelCalls : defaultModelCalls;
+      Integer mergedToolCalls = toolCalls != null ? toolCalls : defaultToolCalls;
+      if (mergedModelCalls != null || mergedToolCalls != null)
+        budgets.put(
+            node.key(), new CandidateRunPlan.NodeBudget(mergedModelCalls, mergedToolCalls));
+
+      String resolvedMode = taskMode;
+      String connectionId = null;
+      var nodeOverride = node.modelOverride();
+      if (nodeOverride != null && nodeOverride.mode() != null && !nodeOverride.mode().isBlank()) {
+        resolvedMode = nodeOverride.mode().strip().toLowerCase(Locale.ROOT);
+        connectionId = nodeOverride.connectionId();
+      } else {
+        var fixed =
+            "private".equalsIgnoreCase(node.agentKind())
+                ? privateAgents.fixedModelMode(
+                    new AgentDefinitionRef(node.definitionId(), node.definitionVersion()))
+                : java.util.Optional.<dev.workbench.domain.ModelMode>empty();
+        if (fixed.isPresent()) resolvedMode = fixed.get().code();
+        else if ("user".equals(taskMode)) connectionId = request.modelConnectionId();
+      }
+      dev.workbench.domain.ModelMode mode;
+      try {
+        mode = dev.workbench.domain.ModelMode.fromCode(resolvedMode);
+      } catch (RuntimeException invalid) {
+        throw new ResponseStatusException(
+            HttpStatus.UNPROCESSABLE_ENTITY, "节点「" + node.label() + "」的模型模式无效：" + resolvedMode);
+      }
+      if (mode == dev.workbench.domain.ModelMode.USER) {
+        requireOwnedConnection(node.label(), connectionId);
+      } else {
+        connectionId = null;
+      }
+      if (mode == dev.workbench.domain.ModelMode.DEEPSEEK) connections.requireLegacyKeyAccess();
+      overrides.put(
+          node.key(), new CandidateRunPlan.ModelOverride(mode.code(), connectionId));
+      kinds.add(dev.workbench.domain.ModelKind.forMode(mode));
+    }
+    var pricing =
+        kinds.contains(dev.workbench.domain.ModelKind.USER_CONNECTION)
+            ? costs.requireBudgetPricing(kinds, DEFAULT_MAX_COST_MICROS)
+            : null;
+    return new Resolved(Map.copyOf(overrides), Map.copyOf(budgets), pricing);
+  }
+
+  private static final long DEFAULT_MAX_COST_MICROS = 1_000_000L;
+
+  private void requireOwnedConnection(String nodeLabel, String connectionId) {
+    if (connectionId == null || connectionId.isBlank())
+      throw new ResponseStatusException(
+          HttpStatus.UNPROCESSABLE_ENTITY, "节点「" + nodeLabel + "」的 user 模型覆盖缺少连接。");
+    try {
+      connections.requireEnabledOwned(connectionId);
+    } catch (org.springframework.dao.EmptyResultDataAccessException missingOrForeign) {
+      throw new ResponseStatusException(
+          HttpStatus.NOT_FOUND, "节点「" + nodeLabel + "」的模型连接不存在或无权访问。");
+    } catch (IllegalArgumentException foreign) {
+      throw new ResponseStatusException(
+          HttpStatus.NOT_FOUND, "节点「" + nodeLabel + "」的模型连接不存在或无权访问。");
+    } catch (IllegalStateException disabled) {
+      throw new ResponseStatusException(
+          HttpStatus.UNPROCESSABLE_ENTITY, "节点「" + nodeLabel + "」的模型连接未启用。");
+    }
+  }
+
+  private PrivateAgentVersionEntity privateVersion(Node node) {
+    if (!"private".equalsIgnoreCase(node.agentKind())) return null;
+    try {
+      return privateAgents.version(
+          scope(), new AgentDefinitionRef(node.definitionId(), node.definitionVersion()));
+    } catch (org.springframework.dao.EmptyResultDataAccessException missing) {
+      throw new ResponseStatusException(
+          HttpStatus.NOT_FOUND, "节点「" + node.label() + "」的私有 Agent 不存在或无权访问。");
+    }
+  }
+
+  private record DefaultBudget(Integer maxModelCalls, Integer maxToolCalls) {}
+
+  private DefaultBudget parseDefaultBudget(String budgetJson, String nodeKey) {
+    if (budgetJson == null || budgetJson.isBlank()) return new DefaultBudget(null, null);
+    try {
+      var root = json.readTree(budgetJson);
+      Integer modelCalls = root.hasNonNull("maxModelCalls") ? root.get("maxModelCalls").asInt() : null;
+      Integer toolCalls = root.hasNonNull("maxToolCalls") ? root.get("maxToolCalls").asInt() : null;
+      return new DefaultBudget(modelCalls, toolCalls);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+      throw new ResponseStatusException(
+          HttpStatus.UNPROCESSABLE_ENTITY, "私有 Agent 默认预算不是有效 JSON：" + nodeKey);
+    }
   }
 
   /**
    * user 模式覆盖必须在启动前复核 BYOK 连接：缺失连接是参数问题（422），
    * 而「未启用或不属于当前用户」与其他跨用户资源隔离保持一致，统一 **404**，不泄露存在性。
    */
-  private void requireOwnedModelConnections(Draft snapshot) {
-    for (var node : snapshot.nodes()) {
-      var override = node.modelOverride();
-      if (override == null || override.mode() == null) continue;
-      if (!"user".equalsIgnoreCase(override.mode().strip())) continue;
-      if (override.connectionId() == null || override.connectionId().isBlank())
-        throw new ResponseStatusException(
-            HttpStatus.UNPROCESSABLE_ENTITY, "节点「" + node.label() + "」的 user 模型覆盖缺少连接。");
-      try {
-        connections.requireEnabledOwned(override.connectionId());
-      } catch (RuntimeException rejected) {
-        throw new ResponseStatusException(
-            HttpStatus.NOT_FOUND,
-            "节点「" + node.label() + "」的模型连接不存在或无权访问。");
-      }
-    }
-  }
+
 
   /** 边方向：{@code from -> to} 表示 to 依赖 from。 */
   private Map<String, List<String>> dependencyMap(Draft snapshot) {

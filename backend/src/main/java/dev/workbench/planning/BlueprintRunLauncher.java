@@ -26,5 +26,6 @@ public interface BlueprintRunLauncher {
       RunLimits limits,
       CandidateRunPlan plan,
       WorkspaceAuthorizationService.Prepared workspaceScope,
+      BudgetPricing pricing,
       String message) {}
 }

@@ -610,9 +610,14 @@ class WorkflowScheduler {
     var loadedMemory = memoryContext.loadWithEvidence(task, runId);
     // 节点模型覆盖：只有显式写入时才改变任务级模型；user 模式必须带连接，其余模式清空连接避免误用。
     var nodeModelOverride = modelOverrides.find(runId, node.id().toString()).orElse(null);
+    // 节点覆盖 > 私有 Agent 固定模型 > 任务级模型；执行器直接消费该结果，不再反向覆盖。
+    var fixedModel =
+        node.definitionRef() != null && privateAgents.isPrivateReference(node.definitionRef())
+            ? privateAgents.fixedModelMode(node.definitionRef())
+            : java.util.Optional.<dev.workbench.domain.ModelMode>empty();
     var effectiveModelMode =
         nodeModelOverride == null
-            ? task.modelMode()
+            ? fixedModel.orElse(task.modelMode())
             : dev.workbench.domain.ModelMode.fromCode(nodeModelOverride.mode());
     String effectiveConnectionId =
         nodeModelOverride == null
