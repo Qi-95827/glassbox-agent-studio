@@ -241,8 +241,11 @@ public class HandoffEdgeProjector {
     var platform = new LinkedHashMap<String, Object>();
     platform.put("handoffChecks", handoffChecks(occurrence.receiverId(), from));
     platform.put("edgeContract", edgeContract(runId, from, to));
+    var funnelDiff = toolFunnelDiff(occurrence.receiverId());
+    platform.put("toolFunnelDiff", funnelDiff);
     var platformNotes = new ArrayList<String>();
     if (platform.get("edgeContract") == null) platformNotes.add("未声明边契约");
+    if (!funnelDiff.isEmpty()) platformNotes.add("发送/接收两端工具授予存在差异");
 
     return new Detail(
         occurrence,
@@ -303,6 +306,61 @@ public class HandoffEdgeProjector {
             java.util.Collections.unmodifiableMap(receiver),
             List.of("系统检查接收不产生 Agent 尝试、模型调用或上下文归因行")),
         List.of("系统检查接收的模型与工具归因显示为「不适用」"));
+  }
+
+  /**
+   * 双端工具漏斗差异：按发送尝试与接收尝试各自的 Agent 授予表逐工具对照。
+   *
+   * <p>只返回真正变化的工具（新增/移除/版本变化），相同授予不灌水；两端都无记录时返回空。
+   */
+  private java.util.List<java.util.Map<String, Object>> toolFunnelDiff(String receiverAttemptId) {
+    String senderAttemptId = senderAttempt(receiverAttemptId);
+    return diffToolGrants(toolGrants(senderAttemptId), toolGrants(receiverAttemptId));
+  }
+
+  /** 纯函数：把两端授予表转成逐工具差异，便于独立验证且不依赖数据库。 */
+  static java.util.List<java.util.Map<String, Object>> diffToolGrants(
+      java.util.Map<String, Object> sender, java.util.Map<String, Object> receiver) {
+    var left = sender == null ? java.util.Map.<String, Object>of() : sender;
+    var right = receiver == null ? java.util.Map.<String, Object>of() : receiver;
+    var kinds = new java.util.TreeSet<String>();
+    kinds.addAll(left.keySet());
+    kinds.addAll(right.keySet());
+    var diff = new java.util.ArrayList<java.util.Map<String, Object>>();
+    for (String kind : kinds) {
+      Object sent = left.get(kind);
+      Object received = right.get(kind);
+      if (java.util.Objects.equals(sent, received)) continue;
+      String state =
+          sent == null ? "ADDED_ON_RECEIVER" : received == null ? "REMOVED_ON_RECEIVER" : "VERSION_CHANGED";
+      var row = new LinkedHashMap<String, Object>();
+      row.put("tool", kind);
+      row.put("senderVersion", sent);
+      row.put("receiverVersion", received);
+      row.put("state", state);
+      diff.add(java.util.Collections.unmodifiableMap(row));
+    }
+    return java.util.List.copyOf(diff);
+  }
+
+  private java.util.Map<String, Object> toolGrants(String attemptId) {
+    if (attemptId == null || attemptId.isBlank()) return java.util.Map.of();
+    var agentIds =
+        jdbc.queryForList(
+            "SELECT agent_id FROM workflow_attempts WHERE id = ?", String.class, attemptId);
+    if (agentIds.isEmpty() || agentIds.getFirst() == null) return java.util.Map.of();
+    var grants = new java.util.TreeMap<String, Object>();
+    jdbc.query(
+        "SELECT tool_kind, tool_version FROM agent_tool_grants WHERE agent_id = ?",
+        resultSet -> {
+          grants.put(
+              resultSet.getString("tool_kind"),
+              resultSet.getObject("tool_version") == null
+                  ? null
+                  : resultSet.getInt("tool_version"));
+        },
+        agentIds.getFirst());
+    return java.util.Collections.unmodifiableMap(grants);
   }
 
   private String senderAttempt(String receiverAttemptId) {
