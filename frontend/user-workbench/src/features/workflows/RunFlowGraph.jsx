@@ -393,7 +393,15 @@ function FlowCanvas({
   }, [edges, byId, selectedEdgeId, selectedId, focusIds, revisionEdges, t]);
 
   return (
-    <Box sx={{ width: '100%', height: '100%', minHeight: 280, bgcolor: googleTokens.canvas }}>
+    <Box
+      sx={{
+        position: 'relative',
+        width: '100%',
+        height: '100%',
+        minHeight: 280,
+        bgcolor: googleTokens.canvas
+      }}
+    >
       <ReactFlow
         key={runId || 'draft'}
         nodes={graphNodes}
@@ -420,6 +428,25 @@ function FlowCanvas({
       >
         <Background color="#D5DBE3" gap={20} size={1.2} />
       </ReactFlow>
+      <Box
+        role="note"
+        sx={{
+          position: 'absolute',
+          right: 10,
+          bottom: 10,
+          px: 1,
+          py: 0.5,
+          borderRadius: 1,
+          border: '1px solid',
+          borderColor: 'divider',
+          bgcolor: 'rgba(255,255,255,0.88)',
+          color: 'text.secondary',
+          fontSize: 11.5,
+          pointerEvents: 'none'
+        }}
+      >
+        {t('run.edgeDoubleClickHint')}
+      </Box>
     </Box>
   );
 }

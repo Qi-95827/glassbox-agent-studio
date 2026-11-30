@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { render, screen } from '@testing-library/react';
 import { edgeSelection } from './RunFlowGraph';
+import RunFlowGraph from './RunFlowGraph';
+import { I18nProvider } from '../../i18n/I18nProvider';
 
 const dependency = { fromNodeId: 'analyze', toNodeId: 'write' };
 const revisionEdge = {
@@ -26,5 +29,15 @@ describe('RunFlowGraph 边点击载荷契约', () => {
   it('空载荷不会伪造依赖或回边', () => {
     expect(edgeSelection(undefined)).toEqual({ revisionEdge: null, edge: null });
     expect(edgeSelection({ data: {} })).toEqual({ revisionEdge: null, edge: null });
+  });
+
+  it('图中展示双击依赖边的可见提示', async () => {
+    render(
+      <I18nProvider>
+        <RunFlowGraph runId="run-1" nodes={[]} edges={[]} revisionEdges={[]} />
+      </I18nProvider>
+    );
+    const hint = await screen.findByRole('note');
+    expect(hint.textContent).toMatch(/双击依赖边可打开交接透视|Double-click a dependency edge/);
   });
 });

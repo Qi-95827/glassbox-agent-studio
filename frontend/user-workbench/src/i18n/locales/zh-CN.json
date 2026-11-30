@@ -171,6 +171,7 @@
   "run.loadFailed": "运行读取失败：{message}",
   "run.backToList": "返回运行列表",
   "run.noViewTitle": "此运行没有执行视图",
+  "run.edgeDoubleClickHint": "双击依赖边可打开交接透视；单击仅定位下游节点。",
   "run.noViewDescription": "历史运行可能只保留了基础记录，无法重建流程图。",
   "run.confirmedPlan": "已确认计划",
   "run.pauseRequested": "已请求暂停；在途调用可能继续",

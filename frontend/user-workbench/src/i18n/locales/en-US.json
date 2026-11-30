@@ -171,6 +171,7 @@
   "run.loadFailed": "Failed to load the run: {message}",
   "run.backToList": "Back to run list",
   "run.noViewTitle": "This run has no execution view",
+  "run.edgeDoubleClickHint": "Double-click a dependency edge to open the handoff view; a single click only focuses the downstream node.",
   "run.noViewDescription": "Historical runs may keep only basic records, so the flow graph cannot be rebuilt.",
   "run.confirmedPlan": "Plan confirmed",
   "run.pauseRequested": "Pause requested; in-flight calls may continue",
