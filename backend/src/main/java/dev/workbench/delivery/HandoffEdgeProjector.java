@@ -190,7 +190,7 @@ public class HandoffEdgeProjector {
   private Detail agentDetail(String runId, String from, String to, Occurrence occurrence) {
     var upstream = new LinkedHashMap<String, Object>();
     upstream.put("sourceRunId", occurrence.sourceRunId());
-    upstream.put("senderAttemptId", senderAttempt(occurrence.receiverId()));
+    upstream.put("senderAttemptId", senderAttempt(occurrence.receiverId(), from));
     var upstreamNotes = new ArrayList<String>();
     var toolEvidence =
         jdbc.queryForObject(
@@ -244,7 +244,7 @@ public class HandoffEdgeProjector {
     var platform = new LinkedHashMap<String, Object>();
     platform.put("handoffChecks", handoffChecks(occurrence.receiverId(), from));
     platform.put("edgeContract", edgeContract(runId, from, to));
-    var senderFunnel = funnelOf(senderAttempt(occurrence.receiverId()));
+    var senderFunnel = funnelOf(senderAttempt(occurrence.receiverId(), from));
     var receiverFunnel = funnelOf(occurrence.receiverId());
     platform.put("senderToolFunnel", senderFunnel);
     platform.put("receiverToolFunnel", receiverFunnel);
@@ -395,12 +395,15 @@ public class HandoffEdgeProjector {
     return values;
   }
 
-  private String senderAttempt(String receiverAttemptId) {
+  /** 同一接收尝试可能有多条上游，必须按 {@code (receiver_attempt_id, dependency_node_id)} 联合定位。 */
+  private String senderAttempt(String receiverAttemptId, String dependencyNodeId) {
     var rows =
         jdbc.queryForList(
-            "SELECT sender_attempt_id FROM workflow_handoffs WHERE receiver_attempt_id = ?",
+            "SELECT sender_attempt_id FROM workflow_handoffs"
+                + " WHERE receiver_attempt_id = ? AND dependency_node_id = ?",
             String.class,
-            receiverAttemptId);
+            receiverAttemptId,
+            dependencyNodeId);
     return rows.isEmpty() ? null : rows.getFirst();
   }
 

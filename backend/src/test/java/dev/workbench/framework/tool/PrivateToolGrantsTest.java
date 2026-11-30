@@ -61,6 +61,21 @@ class PrivateToolGrantsTest {
   }
 
   @Test
+  void readSetFilesNeverEnterWriteGrants() {
+    var spec = writeSpec(List.of(".java"), null);
+    var resolution =
+        PrivateToolGrants.resolve(
+            AgentRole.CODER,
+            List.of(spec),
+            List.of("src/ReadOnly.java", "src/Editable.java"),
+            List.of("src/Editable.java"));
+    assertEquals(
+        List.of("src/Editable.java"),
+        resolution.granted().getFirst().allowedPaths(),
+        "只出现在读集中的文件绝不能进入写授权");
+  }
+
+  @Test
   void emptyPatternsPreserveHistoricalBehavior() {
     var spec = writeSpec(List.of(".java"), null);
     var resolution =

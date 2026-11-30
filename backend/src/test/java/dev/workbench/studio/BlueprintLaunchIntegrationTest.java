@@ -2,6 +2,7 @@ package dev.workbench.studio;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -347,6 +348,61 @@ class BlueprintLaunchIntegrationTest {
   }
 
   @Autowired private dev.workbench.orchestration.RunService runService;
+
+  @Test
+  void twoUpstreamsKeepIndependentSendersForSameReceiver() throws Exception {
+    var first =
+        new Node(
+            "first", "上游一", "WORKER", "analyst", "builtin-analyst", null,
+            List.of(), List.of(), List.of(), new Budget(2, 2), null, false, 0, 0);
+    var second =
+        new Node(
+            "second", "上游二", "WORKER", "analyst", "builtin-analyst", null,
+            List.of(), List.of(), List.of(), new Budget(2, 2), null, false, 0, 0);
+    var review =
+        new Node(
+            "review", "汇总审查", "REVIEWER", "reviewer", "builtin-reviewer", null,
+            List.of(), List.of(), List.of(), new Budget(2, 2),
+            new dev.workbench.studio.BlueprintModels.ModelOverride("mock", null), false, 0, 0);
+    var created =
+        blueprints.create(
+            new Draft(
+                "双上游蓝图", "集成测试", "TEXT_ONLY", 1,
+                List.of(first, second, review),
+                List.of(
+                    new Edge("first", "review", new HandoffContract(List.of(), "上游一"), false),
+                    new Edge("second", "review", new HandoffContract(List.of(), "上游二"), false)),
+                List.of()));
+    String blueprintId =
+        blueprints.publish(created.id(), new PublishRequest(created.draftSha256())).blueprintId();
+    var launched = launches.launch(blueprintId, 1, request("double-upstream-1", "目标"));
+    awaitStatus(launched.runId(), "COMPLETED");
+    var nodes = plans.find(launched.runId());
+    String reviewId =
+        nodes.stream().filter(node -> "review".equals(node.key())).findFirst().orElseThrow()
+            .id().toString();
+    String firstId =
+        nodes.stream().filter(node -> "first".equals(node.key())).findFirst().orElseThrow()
+            .id().toString();
+    String secondId =
+        nodes.stream().filter(node -> "second".equals(node.key())).findFirst().orElseThrow()
+            .id().toString();
+    var firstOccurrence = handoffs.occurrences(launched.runId(), firstId, reviewId).getFirst();
+    var secondOccurrence = handoffs.occurrences(launched.runId(), secondId, reviewId).getFirst();
+    var firstDetail =
+        handoffs.detail(launched.runId(), firstId, reviewId, "AGENT", firstOccurrence.receiverId());
+    var secondDetail =
+        handoffs.detail(
+            launched.runId(), secondId, reviewId, "AGENT", secondOccurrence.receiverId());
+    assertNotNull(firstDetail.upstream().values().get("senderAttemptId"));
+    assertNotNull(secondDetail.upstream().values().get("senderAttemptId"));
+    assertNotEquals(
+        firstDetail.upstream().values().get("senderAttemptId"),
+        secondDetail.upstream().values().get("senderAttemptId"),
+        "两条边必须各自定位自己的发送尝试");
+    assertEquals(
+        firstOccurrence.receiverId(), secondOccurrence.receiverId(), "接收尝试应相同");
+  }
 
   private void awaitStatus(String runId, String expected) throws InterruptedException {
     for (int attempt = 0; attempt < 200; attempt++) {
