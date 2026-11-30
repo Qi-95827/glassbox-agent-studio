@@ -187,6 +187,36 @@ final class PlanGraphFingerprint {
       Map<UUID, String> bindings,
       List<PlanService.RevisionEdgeState> revisionEdges,
       List<dev.workbench.framework.workflow.plan.CandidateRunPlan.EdgeContract> contracts) {
+    return fingerprint(
+        nodes,
+        scope,
+        authorization,
+        maxAttempts,
+        specs,
+        bindings,
+        revisionEdges,
+        contracts,
+        null,
+        Map.of());
+  }
+
+  /**
+   * v9：在 v8 摘要之上绑定来源蓝图、节点模型覆盖与**现场重算**的边契约摘要。
+   *
+   * <p>契约正文优先于库内 {@code contract_sha256}：即使库内摘要被篡改，只要正文变化，重算摘要就会变化，
+   * 执行守卫会拒绝。没有边契约的历史计划直接落回 v8，逐字节保持不变。
+   */
+  static String fingerprint(
+      List<PlanNode> nodes,
+      WorkflowTemplate.Scope scope,
+      String authorization,
+      int maxAttempts,
+      Map<UUID, PlanNodeSpec> specs,
+      Map<UUID, String> bindings,
+      List<PlanService.RevisionEdgeState> revisionEdges,
+      List<dev.workbench.framework.workflow.plan.CandidateRunPlan.EdgeContract> contracts,
+      dev.workbench.framework.workflow.plan.CandidateRunPlan.Source source,
+      Map<String, dev.workbench.framework.workflow.plan.CandidateRunPlan.ModelOverride> overrides) {
     if (contracts == null || contracts.isEmpty())
       return fingerprint(nodes, scope, authorization, maxAttempts, specs, bindings, revisionEdges);
     String base = fingerprint(nodes, scope, authorization, maxAttempts, specs, bindings, revisionEdges);
@@ -194,6 +224,27 @@ final class PlanGraphFingerprint {
       MessageDigest digest = MessageDigest.getInstance("SHA-256");
       addField(digest, "workflow-graph-v9");
       addField(digest, base);
+      addField(digest, source == null ? "" : source.blueprintId());
+      addField(digest, source == null ? "" : Integer.toString(source.version()));
+      addField(digest, source == null ? "" : source.graphSha256());
+      var normalizedOverrides =
+          overrides == null
+              ? Map.<String, dev.workbench.framework.workflow.plan.CandidateRunPlan.ModelOverride>of()
+              : overrides;
+      addField(digest, "model-overrides-v1");
+      addField(digest, Integer.toString(normalizedOverrides.size()));
+      for (var entry :
+          normalizedOverrides.entrySet().stream()
+              .sorted(java.util.Map.Entry.comparingByKey())
+              .toList()) {
+        addField(digest, entry.getKey());
+        addField(digest, entry.getValue() == null ? "" : entry.getValue().mode());
+        addField(
+            digest,
+            entry.getValue() == null || entry.getValue().connectionId() == null
+                ? ""
+                : entry.getValue().connectionId());
+      }
       addField(digest, Integer.toString(contracts.size()));
       for (var contract : contracts.stream()
           .sorted(
@@ -206,13 +257,29 @@ final class PlanGraphFingerprint {
           .toList()) {
         addField(digest, contract.fromNodeKey());
         addField(digest, contract.toNodeKey());
-        addField(digest, contract.contractSha256());
+        addField(digest, recanonicalContractSha(contract));
       }
       return HexFormat.of().formatHex(digest.digest());
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException("无法计算工作流图摘要。", e);
     }
   }
+
+  /** 从契约正文现场重算规范化摘要，不信任库内缓存的 {@code contract_sha256}。 */
+  private static String recanonicalContractSha(
+      dev.workbench.framework.workflow.plan.CandidateRunPlan.EdgeContract contract) {
+    String raw = contract.contractJson();
+    if (raw == null || raw.isBlank()) throw new IllegalStateException("边契约正文为空，拒绝执行。");
+    try {
+      return dev.workbench.framework.tool.CanonicalJson.sha256(
+          dev.workbench.framework.tool.CanonicalJson.canonical(JSON, JSON.readTree(raw)));
+    } catch (com.fasterxml.jackson.core.JsonProcessingException broken) {
+      throw new IllegalStateException("边契约正文不是合法 JSON，拒绝执行。", broken);
+    }
+  }
+
+  private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+      new com.fasterxml.jackson.databind.ObjectMapper();
 
   /** 先写 UTF-8 字节长度再写内容，避免相邻字段拼接产生歧义。 */
   private static void addField(MessageDigest digest, String field) {

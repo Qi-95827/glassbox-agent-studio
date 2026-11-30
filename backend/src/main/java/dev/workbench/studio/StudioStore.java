@@ -3,7 +3,13 @@ package dev.workbench.studio;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.workbench.domain.WorkbenchIds;
 import dev.workbench.domain.WorkbenchTime;
+import dev.workbench.studio.BlueprintModels.Budget;
 import dev.workbench.studio.BlueprintModels.Draft;
+import dev.workbench.studio.BlueprintModels.Edge;
+import dev.workbench.studio.BlueprintModels.HandoffContract;
+import dev.workbench.studio.BlueprintModels.ModelOverride;
+import dev.workbench.studio.BlueprintModels.Node;
+import dev.workbench.studio.BlueprintModels.RevisionEdge;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -380,6 +386,97 @@ public class StudioStore {
 
   public StoredGraph storedGraph(VersionRow row) {
     return new StoredGraph(BlueprintGraph.read(json, row.snapshotJson()));
+  }
+
+  /**
+   * 从规范化子表重建草案：启动物化只消费子表，不再反序列化 {@code snapshot_json}。
+   *
+   * <p>名称/描述来自蓝图主表，范围/尝试上限来自版本行；节点、边与反思回边全部按序读取子表。
+   * 调用方必须用重建结果的摘要与版本行 {@code graph_sha256} 比对，发现篡改即拒绝启动。
+   */
+  public StoredGraph normalizedGraph(VersionRow row) {
+    var blueprint =
+        jdbc.queryForMap(
+            "select name, description from workflow_blueprints where id = ?", row.blueprintId());
+    var nodes =
+        jdbc.query(
+            "select node_key, label, semantic_role, agent_kind, definition_id, definition_version,"
+                + " read_patterns_json, write_patterns_json, outputs_json, budget_json,"
+                + " model_override_json, breakpoint_before, pos_x, pos_y"
+                + " from workflow_blueprint_nodes where blueprint_id = ? and version = ?"
+                + " order by sequence",
+            (resultSet, index) ->
+                new Node(
+                    resultSet.getString("node_key"),
+                    resultSet.getString("label"),
+                    resultSet.getString("semantic_role"),
+                    resultSet.getString("agent_kind"),
+                    resultSet.getString("definition_id"),
+                    resultSet.getObject("definition_version") == null
+                        ? null
+                        : resultSet.getInt("definition_version"),
+                    readList(resultSet.getString("read_patterns_json")),
+                    readList(resultSet.getString("write_patterns_json")),
+                    readList(resultSet.getString("outputs_json")),
+                    readValue(resultSet.getString("budget_json"), Budget.class),
+                    readValue(resultSet.getString("model_override_json"), ModelOverride.class),
+                    resultSet.getBoolean("breakpoint_before"),
+                    resultSet.getObject("pos_x") == null ? null : resultSet.getInt("pos_x"),
+                    resultSet.getObject("pos_y") == null ? null : resultSet.getInt("pos_y")),
+            row.blueprintId(),
+            row.version());
+    var edges =
+        jdbc.query(
+            "select from_node_key, to_node_key, handoff_contract_json, breakpoint_on_handoff"
+                + " from workflow_blueprint_edges where blueprint_id = ? and version = ?"
+                + " order by from_node_key, to_node_key",
+            (resultSet, index) ->
+                new Edge(
+                    resultSet.getString("from_node_key"),
+                    resultSet.getString("to_node_key"),
+                    readValue(resultSet.getString("handoff_contract_json"), HandoffContract.class),
+                    resultSet.getBoolean("breakpoint_on_handoff")),
+            row.blueprintId(),
+            row.version());
+    var revisions =
+        jdbc.query(
+            "select reviewer_node_key, target_node_key, max_revisions"
+                + " from workflow_blueprint_revision_edges where blueprint_id = ? and version = ?"
+                + " order by reviewer_node_key",
+            (resultSet, index) ->
+                new RevisionEdge(
+                    resultSet.getString("reviewer_node_key"),
+                    resultSet.getString("target_node_key"),
+                    resultSet.getInt("max_revisions")),
+            row.blueprintId(),
+            row.version());
+    return new StoredGraph(
+        new Draft(
+            String.valueOf(blueprint.get("name")),
+            blueprint.get("description") == null ? null : String.valueOf(blueprint.get("description")),
+            row.requiredScope(),
+            row.maxAttempts(),
+            nodes,
+            edges,
+            revisions));
+  }
+
+  private List<String> readList(String value) {
+    if (value == null || value.isBlank()) return List.of();
+    try {
+      return json.readValue(value, new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+      throw new IllegalStateException("蓝图子表列表 JSON 损坏。", e);
+    }
+  }
+
+  private <T> T readValue(String value, Class<T> type) {
+    if (value == null || value.isBlank()) return null;
+    try {
+      return json.readValue(value, type);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+      throw new IllegalStateException("蓝图子表 JSON 损坏。", e);
+    }
   }
 
   /** 只用于测试：清空某账号的全部蓝图（按外键顺序）。 */

@@ -76,6 +76,42 @@ class BlueprintLaunchIntegrationTest {
   }
 
   private String publishedBlueprint() {
+    return publishedBlueprint(false);
+  }
+
+  private String publishedBlueprint(boolean reviewBreakpoint) {
+    var analyze =
+        new Node(
+            "analyze",
+            "分析节点",
+            "WORKER",
+            "analyst",
+            "builtin-analyst",
+            null,
+            List.of(),
+            List.of(),
+            List.of(),
+            new Budget(2, reviewBreakpoint ? 2 : 0),
+            null,
+            false,
+            0,
+            0);
+    var review =
+        new Node(
+            "review",
+            "审查节点",
+            "REVIEWER",
+            "reviewer",
+            "builtin-reviewer",
+            null,
+            List.of(),
+            List.of(),
+            List.of(),
+            new Budget(2, 0),
+            new dev.workbench.studio.BlueprintModels.ModelOverride("mock", null),
+            reviewBreakpoint,
+            0,
+            0);
     var created =
         blueprints.create(
             new Draft(
@@ -83,7 +119,7 @@ class BlueprintLaunchIntegrationTest {
                 "集成测试",
                 "TEXT_ONLY",
                 2,
-                List.of(analyst(), reviewer()),
+                List.of(analyze, review),
                 List.of(new Edge("analyze", "review", new HandoffContract(List.of(), "复核"), false)),
                 List.of()));
     return blueprints.publish(created.id(), new PublishRequest(created.draftSha256())).blueprintId();
@@ -167,5 +203,69 @@ class BlueprintLaunchIntegrationTest {
             ResponseStatusException.class,
             () -> launches.launch(blueprintId, 1, request("launch-key-2", "目标 B")));
     assertEquals(409, conflict.getStatusCode().value());
+  }
+
+  @Test
+  void tamperedNodeSubtableIsRejectedBeforeCreatingAnyRun() {
+    String blueprintId = publishedBlueprint();
+    int tasksBefore = runs.tasks().size();
+    // 只篡改规范化子表，保持 snapshot_json 不变：物化必须以子表为准并发现摘要不一致。
+    jdbc.update(
+        "UPDATE workflow_blueprint_nodes SET label = ? WHERE blueprint_id = ? AND version = 1"
+            + " AND node_key = 'analyze'",
+        "被篡改的标签",
+        blueprintId);
+    var error =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> launches.launch(blueprintId, 1, request("launch-tamper", "目标")));
+    assertEquals(409, error.getStatusCode().value(), "子表篡改必须拒绝启动");
+    assertEquals(tasksBefore, runs.tasks().size(), "拒绝后不得创建任何任务/运行");
+  }
+
+  @Autowired private dev.workbench.orchestration.RunService runService;
+
+  private void awaitStatus(String runId, String expected) throws InterruptedException {
+    for (int attempt = 0; attempt < 200; attempt++) {
+      if (expected.equals(runs.run(runId).get("STATUS"))) return;
+      Thread.sleep(100);
+    }
+    throw new AssertionError(
+        "期望状态 " + expected + "，实际 " + runs.run(runId).get("STATUS"));
+  }
+
+  @Test
+  void presetBreakpointPausesBeforeTargetThenResumesToCompletion() throws Exception {
+    String blueprintId = publishedBlueprint(true);
+    var launched = launches.launch(blueprintId, 1, request("launch-bp-1", "目标"));
+    awaitStatus(launched.runId(), "PAUSED");
+    var review =
+        plans.find(launched.runId()).stream()
+            .filter(node -> "review".equals(node.key()))
+            .findFirst()
+            .orElseThrow();
+    String breakpoints =
+        jdbc.queryForObject(
+            "SELECT breakpoints_json FROM workflow_plan_controls WHERE run_id = ?",
+            String.class,
+            launched.runId());
+    assertTrue(
+        breakpoints != null && breakpoints.contains(review.id().toString()),
+        "预设断点必须写入目标节点 UUID：" + breakpoints);
+    runService.resume(launched.runId());
+    awaitStatus(launched.runId(), "COMPLETED");
+  }
+
+  @Test
+  void tamperedContractJsonIsRejectedAtResume() throws Exception {
+    String blueprintId = publishedBlueprint(true);
+    var launched = launches.launch(blueprintId, 1, request("launch-bp-2", "目标"));
+    awaitStatus(launched.runId(), "PAUSED");
+    jdbc.update(
+        "UPDATE plan_edge_contracts SET contract_json = ? WHERE run_id = ?",
+        "{\"expectedArtifacts\":[],\"summaryHint\":\"被篡改\"}",
+        launched.runId());
+    runService.resume(launched.runId());
+    awaitStatus(launched.runId(), "FAILED");
   }
 }

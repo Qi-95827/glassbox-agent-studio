@@ -317,7 +317,9 @@ final class PlanInitializationWriter {
             views.specsByNode(runId),
             views.bindingsByNode(runId),
             views.revisionEdges(runId),
-            persistedContracts(candidatePlan.edgeContracts(), ids)));
+            persistedContracts(candidatePlan.edgeContracts(), ids),
+            candidatePlan.source(),
+            candidatePlan.modelOverrides()));
     graphStore.flush();
   }
 

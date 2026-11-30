@@ -48,6 +48,8 @@ class BlueprintLaunchServiceTest {
   private dev.workbench.modelconnection.ModelConnectionService connections;
   private dev.workbench.privateagent.PrivateAgentCatalog privateAgents;
   private dev.workbench.task.CostService costs;
+  private dev.workbench.planning.PlanService plans;
+  private dev.workbench.store.GlassboxTraceStore traces;
   private BlueprintLaunchService service;
   private StudioStore.LaunchRow captured;
 
@@ -62,6 +64,8 @@ class BlueprintLaunchServiceTest {
     connections = mock(dev.workbench.modelconnection.ModelConnectionService.class);
     privateAgents = mock(dev.workbench.privateagent.PrivateAgentCatalog.class);
     costs = mock(dev.workbench.task.CostService.class);
+    plans = mock(dev.workbench.planning.PlanService.class);
+    traces = mock(dev.workbench.store.GlassboxTraceStore.class);
     var scopes = mock(ExecutionScopeResolver.class);
     when(scopes.current()).thenReturn(ExecutionScope.LOCAL);
     when(workspaces.listOwned()).thenReturn(List.of());
@@ -102,6 +106,8 @@ class BlueprintLaunchServiceTest {
             connections,
             privateAgents,
             costs,
+            plans,
+            traces,
             new org.springframework.transaction.support.TransactionTemplate(
                 mock(org.springframework.transaction.PlatformTransactionManager.class)),
             json);
@@ -118,6 +124,7 @@ class BlueprintLaunchServiceTest {
                 BlueprintGraph.digest(json, snapshot),
                 BlueprintGraph.write(json, snapshot),
                 "2026-11-29T00:00:00Z"));
+    when(store.normalizedGraph(any())).thenReturn(new StudioStore.StoredGraph(snapshot));
   }
 
   private static Draft textOnlySnapshot() {

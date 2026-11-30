@@ -55,6 +55,8 @@ public class BlueprintLaunchService {
   private final dev.workbench.modelconnection.ModelConnectionService connections;
   private final dev.workbench.privateagent.PrivateAgentCatalog privateAgents;
   private final dev.workbench.task.CostService costs;
+  private final dev.workbench.planning.PlanService plans;
+  private final dev.workbench.store.GlassboxTraceStore traces;
   /** 启动事务边界：物化、幂等记录与派发注册必须在同一事务内。 */
   private final org.springframework.transaction.support.TransactionTemplate transactions;
   private final ObjectMapper json;
@@ -71,6 +73,8 @@ public class BlueprintLaunchService {
       dev.workbench.modelconnection.ModelConnectionService connections,
       dev.workbench.privateagent.PrivateAgentCatalog privateAgents,
       dev.workbench.task.CostService costs,
+      dev.workbench.planning.PlanService plans,
+      dev.workbench.store.GlassboxTraceStore traces,
       org.springframework.transaction.support.TransactionTemplate transactions,
       ObjectMapper json) {
     this.blueprints = blueprints;
@@ -84,6 +88,8 @@ public class BlueprintLaunchService {
     this.connections = connections;
     this.privateAgents = privateAgents;
     this.costs = costs;
+    this.plans = plans;
+    this.traces = traces;
     this.transactions = transactions;
     this.json = json;
   }
@@ -132,7 +138,10 @@ public class BlueprintLaunchService {
       }
     }
     var versionRow = blueprints.requireVersion(blueprintId, version);
-    var snapshot = BlueprintGraph.read(json, versionRow.snapshotJson());
+    var snapshot = store.normalizedGraph(versionRow).snapshot();
+    if (!BlueprintGraph.digest(json, snapshot).equals(versionRow.graphSha256()))
+      throw new ResponseStatusException(
+          HttpStatus.CONFLICT, "蓝图规范化子表与版本摘要不一致，拒绝启动（数据可能被篡改）。");
     String workspaceId = requireOwnedWorkspace(request.workspaceId());
     String scopeType = BlueprintGraph.normalizedScope(snapshot.requiredScope());
     boolean writeScope = "WORKSPACE_WRITE_AUTHORIZED".equals(scopeType);
@@ -182,7 +191,27 @@ public class BlueprintLaunchService {
           version,
           runId);
     }
+    persistBreakpoints(snapshot, runId);
     return new LaunchView(runId, task.id().toString(), workspaceId, false);
+  }
+
+  /**
+   * 预设断点：节点自身 {@code breakpointBefore} 与交接边的 {@code breakpointOnHandoff}（接收节点）合并归一，
+   * 在物化后的同一事务内写入 {@code workflow_plan_controls.breakpoints_json}，派发前即生效。
+   */
+  private void persistBreakpoints(Draft snapshot, String runId) {
+    var keys = new LinkedHashSet<String>();
+    for (var node : snapshot.nodes()) if (node.breakpointBefore()) keys.add(node.key());
+    for (var edge : snapshot.edges()) if (edge.breakpointOnHandoff()) keys.add(edge.to());
+    if (keys.isEmpty()) return;
+    var ids =
+        plans.find(runId).stream()
+            .filter(node -> keys.contains(node.key()))
+            .map(node -> node.id().toString())
+            .toList();
+    if (ids.isEmpty()) return;
+    traces.updatePlanControl(
+        runId, null, new dev.workbench.store.GlassboxTraceStore.CollectionOrNull(ids));
   }
 
   /** 逐节点展开后的文件集合。 */

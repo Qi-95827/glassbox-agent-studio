@@ -72,7 +72,7 @@ public class PlanEdgeContractStore {
     var rows =
         jdbc.queryForList(
             "SELECT source_blueprint_id, source_blueprint_version, source_blueprint_sha256"
-                + " FROM workflow_plans WHERE id = ?",
+                + " FROM workflow_plans WHERE run_id = ?",
             runId);
     if (rows.isEmpty()) return Map.of();
     var values = new LinkedHashMap<String, Object>();

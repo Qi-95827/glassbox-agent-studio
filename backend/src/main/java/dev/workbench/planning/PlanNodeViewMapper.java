@@ -176,6 +176,35 @@ final class PlanNodeViewMapper {
         .toList();
   }
 
+  /**
+   * 逐节点读取已冻结的模型覆盖（按节点 key 排序）；用于 v9 摘要绑定，空值/空串视为未覆盖。
+   *
+   * <p>非法 JSON 直接失败，绝不静默回退到任务级模型。
+   */
+  java.util.Map<String, dev.workbench.framework.workflow.plan.CandidateRunPlan.ModelOverride>
+      modelOverridesByKey(String runId) {
+    var result =
+        new java.util.TreeMap<
+            String, dev.workbench.framework.workflow.plan.CandidateRunPlan.ModelOverride>();
+    for (var row : states.findNodes(runId)) {
+      String raw = row.modelOverrideJson();
+      if (raw == null || raw.isBlank()) continue;
+      try {
+        var node = json.readTree(raw);
+        String mode = node.path("mode").asText(null);
+        String connectionId =
+            node.hasNonNull("connectionId") ? node.get("connectionId").asText() : null;
+        result.put(
+            row.nodeKey(),
+            new dev.workbench.framework.workflow.plan.CandidateRunPlan.ModelOverride(
+                mode, connectionId));
+      } catch (JsonProcessingException broken) {
+        throw new IllegalStateException("节点模型覆盖不是合法 JSON，拒绝执行。", broken);
+      }
+    }
+    return result;
+  }
+
   /** 计划规格与绑定快照的 JSON 编码；编码失败按不可恢复的计划错误处理。 */
   String writeJson(Object value) {
     try {

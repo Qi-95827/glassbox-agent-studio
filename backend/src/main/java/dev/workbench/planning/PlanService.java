@@ -186,6 +186,12 @@ public class PlanService implements dev.workbench.framework.workflow.plan.PlanOp
       int revisionCount,
       String lastVerdictJson) {}
 
+  /** 分叉等内部协作读取已冻结的节点模型覆盖（按节点 key 排序）。 */
+  java.util.Map<String, dev.workbench.framework.workflow.plan.CandidateRunPlan.ModelOverride>
+      modelOverridesByKey(String runId) {
+    return views.modelOverridesByKey(runId);
+  }
+
   public WorkflowPlan workflowPlan(String runId) {
     return graphStore.findPlan(runId);
   }

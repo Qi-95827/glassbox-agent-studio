@@ -383,6 +383,12 @@ public class RunForkService {
     // 只有拿不到源计划版本的旧装配（独立单元桩）才退回 v1：生产路径由真实仓储保证非空。
     if (source == null)
       return new CandidateRunPlan(1, digest(planNodes), planNodes, edges(sourceRunId, keysById));
+    var overrides =
+        plans == null
+            ? java.util.Map
+                .<String, CandidateRunPlan.ModelOverride>of()
+            : java.util.Optional.ofNullable(plans.modelOverridesByKey(sourceRunId))
+                .orElseGet(java.util.Map::of);
     return new CandidateRunPlan(
         2,
         digest(planNodes),
@@ -391,7 +397,21 @@ public class RunForkService {
         source.scope().name(),
         source.maxAttempts(),
         Map.copyOf(budgets),
-        List.copyOf(contracts));
+        List.copyOf(contracts),
+        sourceReference(sourceRunId),
+        java.util.Map.copyOf(overrides));
+  }
+
+  /** 来源蓝图引用；未写入或历史运行返回 null。 */
+  private CandidateRunPlan.Source sourceReference(String runId) {
+    if (contractsStore == null) return null;
+    var raw = contractsStore.source(runId);
+    if (raw.isEmpty()) return null;
+    Object version = raw.get("version");
+    return new CandidateRunPlan.Source(
+        String.valueOf(raw.get("blueprintId")),
+        version == null ? 1 : ((Number) version).intValue(),
+        String.valueOf(raw.get("graphSha256")));
   }
 
   /**

@@ -41,6 +41,19 @@ final class PlanExecutionGuard {
     this.contracts = contracts;
   }
 
+  /** 来源蓝图引用由数据库现场读取；未写入或非蓝图运行返回 null。 */
+  private dev.workbench.framework.workflow.plan.CandidateRunPlan.Source sourceReference(
+      String runId) {
+    if (contracts == null) return null;
+    var raw = contracts.source(runId);
+    if (raw.isEmpty()) return null;
+    Object version = raw.get("version");
+    return new dev.workbench.framework.workflow.plan.CandidateRunPlan.Source(
+        String.valueOf(raw.get("blueprintId")),
+        version == null ? 1 : ((Number) version).intValue(),
+        String.valueOf(raw.get("graphSha256")));
+  }
+
   /** 复核指定计划版本的节点、规格与绑定；任何不一致都阻止执行。 */
   List<PlanNode> checkedWorkflowNodes(
       String runId, WorkflowPlan plan, List<PlanNode> nodes, boolean bindingStoreConfigured) {
@@ -73,7 +86,9 @@ final class PlanExecutionGuard {
                 specs,
                 nodeBindings,
                 edges,
-                contractInputs)
+                contractInputs,
+                sourceReference(runId),
+                views.modelOverridesByKey(runId))
             .equals(plan.graphSha256())) throw new IllegalStateException("保存的工作流图与计划版本摘要不一致。");
     for (var node : nodes) {
       if (node.systemCheck()) {

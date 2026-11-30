@@ -38,7 +38,7 @@ private static final String NO_BLOCKING_EDGE =
             """
             select n.id, n.runId, n.sequenceNo, n.roleCode, n.prerequisiteRole, n.status, n.agentId, n.sourceAgentId,
               n.startedAt, n.finishedAt, n.definitionId, n.definitionVersion, n.definitionSha256, n.planVersionId, n.nodeKey, n.nodeLabel,
-              n.phaseKey, n.permissionRole, n.workspaceRead, n.workspaceWrite, n.maxNodeModelCalls, n.maxNodeToolCalls, n.nodeKind, n.checkId, n.checkVersion
+              n.phaseKey, n.permissionRole, n.workspaceRead, n.workspaceWrite, n.maxNodeModelCalls, n.maxNodeToolCalls, n.nodeKind, n.checkId, n.checkVersion, n.modelOverrideJson
             from PlanNodeEntity n where n.runId = :runId order by n.sequenceNo
             """,
             NodeRow.class)
@@ -300,5 +300,6 @@ private static final String NO_BLOCKING_EDGE =
       Integer maxNodeToolCalls,
       PlanNodeKind nodeKind,
       String checkId,
-      Integer checkVersion) {}
+      Integer checkVersion,
+      String modelOverrideJson) {}
 }
