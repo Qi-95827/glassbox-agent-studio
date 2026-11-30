@@ -34,16 +34,22 @@ public class PrivateAgentStudioService {
   private final PrivateAgentService agents;
   private final PrivateToolConfigService tools;
   private final PrivateToolVersionRepository toolVersions;
+  private final dev.workbench.infrastructure.mcp.McpToolProvider mcpProvider;
+  private final dev.workbench.domain.ExecutionScopeResolver scopes;
 
   public PrivateAgentStudioService(
       PrivateAgentCatalog catalog,
       PrivateAgentService agents,
       PrivateToolConfigService tools,
-      PrivateToolVersionRepository toolVersions) {
+      PrivateToolVersionRepository toolVersions,
+      dev.workbench.infrastructure.mcp.McpToolProvider mcpProvider,
+      dev.workbench.domain.ExecutionScopeResolver scopes) {
     this.catalog = catalog;
     this.agents = agents;
     this.tools = tools;
     this.toolVersions = toolVersions;
+    this.mcpProvider = mcpProvider;
+    this.scopes = scopes;
   }
 
   /**
@@ -134,38 +140,69 @@ public class PrivateAgentStudioService {
       if (requested != null && !requested.isEmpty())
         notes.add("该版本是 private-agent-v1：MCP 工具按任务所有者全部已启用工具装配，不能逐个裁剪。");
     } else {
+      // 与运行期共用同一实时绑定解析：按 serverId + toolName 读取当前启用状态、实时风险与漂移。
+      var liveBindings =
+          mcpProvider.bindingsForOwner(
+              scopes.current().ownerScopeKey(),
+              mcpRefs.stream()
+                  .map(
+                      mcpRef ->
+                          new dev.workbench.framework.agent.definition.PrivateAgentDefinitionSource.McpToolRefSpec(
+                              mcpRef.serverId(),
+                              mcpRef.serverSlug(),
+                              mcpRef.toolName(),
+                              mcpRef.pinnedSchemaSha256(),
+                              mcpRef.pinnedRiskLevel()))
+                  .toList());
+      var byServerTool = new java.util.HashMap<String, dev.workbench.infrastructure.mcp.McpToolProvider.Binding>();
+      for (var binding : liveBindings)
+        byServerTool.put(binding.server().getId() + "::" + binding.tool().getName(), binding);
       for (var refSpec : mcpRefs) {
+        String exposedName = "mcp::" + refSpec.serverSlug() + "::" + refSpec.toolName();
         if (requested != null && !requested.isEmpty() && !requested.contains(refSpec.toolName())) {
           cropped.add(
               new CroppedView(
-                  "mcp::" + refSpec.serverSlug() + "::" + refSpec.toolName(),
+                  exposedName,
                   EffectiveToolGrant.SOURCE_MCP,
                   refSpec.serverId(),
                   "MCP_NOT_SELECTED",
                   "本次运行未勾选该 MCP 工具。"));
           continue;
         }
-        var admission = McpToolAdmission.decide(role, refSpec.pinnedRiskLevel());
+        var live = byServerTool.get(refSpec.serverId() + "::" + refSpec.toolName());
+        if (live == null) {
+          cropped.add(
+              new CroppedView(
+                  exposedName,
+                  EffectiveToolGrant.SOURCE_MCP,
+                  refSpec.serverId(),
+                  "MCP_TOOL_UNAVAILABLE",
+                  "该 MCP 工具已被禁用或删除，本次运行不会装配。"));
+          continue;
+        }
+        String risk = live.riskLevel();
+        var admission = McpToolAdmission.decide(role, risk);
         if (!admission.allowed()) {
           cropped.add(
               new CroppedView(
-                  "mcp::" + refSpec.serverSlug() + "::" + refSpec.toolName(),
+                  exposedName,
                   EffectiveToolGrant.SOURCE_MCP,
                   refSpec.serverId(),
                   admission.reasonCode(),
                   admission.reason()));
           continue;
         }
+        if (live.schemaDrifted()) notes.add("MCP 工具规格已漂移，运行期审批必须重新发起：" + exposedName);
         grants.add(
             new GrantView(
-                "mcp::" + refSpec.serverSlug() + "::" + refSpec.toolName(),
+                exposedName,
                 EffectiveToolGrant.SOURCE_MCP,
                 refSpec.serverId(),
                 1,
                 ToolKind.MCP.name(),
                 "WRITE",
-                refSpec.pinnedRiskLevel() == null ? "HIGH" : refSpec.pinnedRiskLevel(),
-                refSpec.pinnedSchemaSha256() == null ? "" : refSpec.pinnedSchemaSha256(),
+                risk == null ? "HIGH" : risk,
+                live.specSha256() == null ? "" : live.specSha256(),
                 List.of(),
                 List.of()));
       }

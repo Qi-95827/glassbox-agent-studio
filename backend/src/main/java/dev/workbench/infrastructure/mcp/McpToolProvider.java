@@ -58,6 +58,19 @@ public class McpToolProvider {
         ownership
             .owner(dev.workbench.ownership.OwnershipService.TASK, taskId)
             .orElse("LOCAL");
+    return bindingsForOwner(owner, pinnedRefs);
+  }
+
+  /**
+   * 按执行归属解析实时绑定；预览与运行期共用同一解析，确保风险与漂移裁定一致。
+   *
+   * <p>{@code pinnedRefs} 为空表示「该归属下全部已启用工具」；非空时按 {@code serverId + toolName}
+   * 精确绑定（slug 仅作兼容回退，改名后不会误命中）。
+   */
+  public List<Binding> bindingsForOwner(
+      String owner, List<PrivateAgentDefinitionSource.McpToolRefSpec> pinnedRefs) {
+    if (pinnedRefs != null && pinnedRefs.isEmpty()) return List.of();
+    String ownerKey = owner == null || owner.isBlank() ? "LOCAL" : owner;
     var byName = new LinkedHashMap<String, PrivateAgentDefinitionSource.McpToolRefSpec>();
     var byId = new LinkedHashMap<String, PrivateAgentDefinitionSource.McpToolRefSpec>();
     if (pinnedRefs != null)
@@ -68,7 +81,7 @@ public class McpToolProvider {
           byId.put(key(ref.serverId(), ref.toolName()), ref);
       }
     var result = new ArrayList<Binding>();
-    for (var server : servers.findByOwnerScopeKeyAndEnabledTrueOrderByUpdatedAtDesc(owner)) {
+    for (var server : servers.findByOwnerScopeKeyAndEnabledTrueOrderByUpdatedAtDesc(ownerKey)) {
       for (var tool : tools.findByServerIdAndEnabledTrueOrderByNameAsc(server.getId())) {
         Binding binding = new Binding(server, tool, null);
         if (pinnedRefs == null) {
