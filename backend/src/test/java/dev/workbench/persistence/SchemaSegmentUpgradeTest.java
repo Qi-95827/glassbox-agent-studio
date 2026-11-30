@@ -84,6 +84,18 @@ class SchemaSegmentUpgradeTest {
                       + " AND CONSTRAINT_TYPE='PRIMARY KEY'",
                   Integer.class),
               "V20 蓝图主键必须生效");
+          db.update(
+              "INSERT INTO workflow_blueprints(id, owner_scope_key, name, status,"
+                  + " current_version, draft_graph_json, draft_sha256, created_at, updated_at)"
+                  + " VALUES ('bp-constraint','owner','x','DRAFT',0,'{}','sha','now','now')");
+          assertThrows(
+              DataAccessException.class,
+              () ->
+                  db.update(
+                      "INSERT INTO workflow_blueprint_versions(blueprint_id, version,"
+                          + " required_scope, max_attempts, graph_sha256, snapshot_json, created_at)"
+                          + " VALUES ('bp-constraint',1,'TEXT_ONLY',3,'g','{}','now')"),
+              "V20 的 max_attempts 1..2 约束必须拒绝 3");
         }
         case "21" -> {
           assertEquals(
@@ -103,6 +115,15 @@ class SchemaSegmentUpgradeTest {
                       + " AND COLUMN_NAME='ATTRIBUTION_STATUS'",
                   Integer.class),
               "V21 必须补齐归因状态列");
+          assertThrows(
+              DataAccessException.class,
+              () ->
+                  db.update(
+                      "INSERT INTO workflow_handoff_context_attributions(receiver_attempt_id,"
+                          + " dependency_node_id, run_id, attribution_status, raw_chars,"
+                          + " injected_chars, created_at, updated_at)"
+                          + " VALUES ('r','d','run','BROKEN',1,0,'now','now')"),
+              "V21 的归因状态 CHECK 必须拒绝未知值");
         }
         default -> throw new IllegalStateException(target);
       }
@@ -174,22 +195,49 @@ class SchemaSegmentUpgradeTest {
                   Integer.class,
                   schema),
               "PG V9 必须补齐私有 Agent 规格列");
-          case "10" -> assertEquals(
-              1,
-              db.queryForObject(
-                  "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?"
-                      + " AND table_name = 'workflow_blueprints'",
-                  Integer.class,
-                  schema),
-              "PG V10 必须建立蓝图主表");
-          case "11" -> assertEquals(
-              1,
-              db.queryForObject(
-                  "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?"
-                      + " AND table_name = 'workflow_handoff_context_attributions'",
-                  Integer.class,
-                  schema),
-              "PG V11 必须建立归因表");
+          case "10" -> {
+            assertEquals(
+                1,
+                db.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?"
+                        + " AND table_name = 'workflow_blueprints'",
+                    Integer.class,
+                    schema),
+                "PG V10 必须建立蓝图主表");
+            db.update(
+                "INSERT INTO " + schema + ".workflow_blueprints(id, owner_scope_key, name,"
+                    + " status, current_version, draft_graph_json, draft_sha256, created_at,"
+                    + " updated_at) VALUES ('bp-constraint','owner','x','DRAFT',0,'{}','sha',"
+                    + "'now','now')");
+            assertThrows(
+                DataAccessException.class,
+                () ->
+                    db.update(
+                        "INSERT INTO " + schema + ".workflow_blueprint_versions(blueprint_id,"
+                            + " version, required_scope, max_attempts, graph_sha256,"
+                            + " snapshot_json, created_at) VALUES"
+                            + " ('bp-constraint',1,'TEXT_ONLY',3,'g','{}','now')"),
+                "PG V10 的 max_attempts 1..2 约束必须拒绝 3");
+          }
+          case "11" -> {
+            assertEquals(
+                1,
+                db.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?"
+                        + " AND table_name = 'workflow_handoff_context_attributions'",
+                    Integer.class,
+                    schema),
+                "PG V11 必须建立归因表");
+            assertThrows(
+                DataAccessException.class,
+                () ->
+                    db.update(
+                        "INSERT INTO " + schema + ".workflow_handoff_context_attributions("
+                            + "receiver_attempt_id, dependency_node_id, run_id,"
+                            + " attribution_status, raw_chars, injected_chars, created_at,"
+                            + " updated_at) VALUES ('r','d','run','BROKEN',1,0,'now','now')"),
+                "PG V11 的归因状态 CHECK 必须拒绝未知值");
+          }
           default -> throw new IllegalStateException(target);
         }
       }

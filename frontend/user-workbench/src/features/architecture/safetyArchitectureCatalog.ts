@@ -745,9 +745,9 @@ export const SAFETY_SUB_TOPICS: SafetyArchitectureTopicMeta[] = [
         tone: 'amber',
         intent: {
           'zh-CN':
-            '按剩余单调预算 tryLock 工具读锁，校验 secret_version 未撤销、解密 Header（丢弃 Host/Content-Length/Connection）并二次强制 HTTPS，网络期间不持 DB 事务。',
+            '按剩余单调预算 tryLock 工具读锁，校验 secret_version 未撤销，并仅凭 secretVersion != null 做二次 HTTPS 预检（此时尚不解密）；网络期间不持 DB 事务。',
           'en-US':
-            'Acquires tool read lock within remaining monotonic budget, verifies secret_version is live, decrypts safe headers, and re-enforces HTTPS with zero DB transaction held.'
+            'Acquires tool read lock within remaining monotonic budget, verifies secret_version is live, and performs the secondary HTTPS precheck using only secretVersion != null (no decryption yet), with zero DB transaction held.'
         },
         codeRefs: ['HttpPrivateToolAdapter.java', 'PrivateToolSecretService.java'],
         classDetails: [
@@ -769,9 +769,9 @@ export const SAFETY_SUB_TOPICS: SafetyArchitectureTopicMeta[] = [
         tone: 'red',
         intent: {
           'zh-CN':
-            'OkHttp 强制 Proxy.NO_PROXY 与禁双重定向、自定义 PinnedDns；最后一个网络拦截器核验 origin 与 chain.connection().socket().inetAddress，全部匹配才调用 credentials.get() 注入 Header。',
+            'OkHttp 强制 Proxy.NO_PROXY、禁重定向与自定义 PinnedDns；最后一个网络拦截器核验 origin 与 chain.connection().socket().inetAddress 全部匹配后，才触发懒加载 credentials.get() 解密并注入 Header；失败路径解密次数为 0。',
           'en-US':
-            'OkHttp enforces Proxy.NO_PROXY, no redirects, and PinnedDns; the final network interceptor verifies origin and live socket peer IP before invoking credentials.get().'
+            'OkHttp enforces Proxy.NO_PROXY, no redirects, and PinnedDns; only after the final network interceptor verifies origin and live socket peer IP does it trigger lazy credentials.get() decryption and header injection, so failure paths decrypt zero times.'
         },
         codeRefs: ['PinnedOutboundHttpClient.java', 'ArchitectureGuardTest.java'],
         classDetails: [
@@ -1014,9 +1014,9 @@ export const SAFETY_SUB_TOPICS: SafetyArchitectureTopicMeta[] = [
         tone: 'amber',
         intent: {
           'zh-CN':
-            '认领同事务预插 ACCEPTED_NO_MODEL_CALL（完整文本先经 JsonLeafMasker 脱敏再截 200 字）；首次请求交付模型前按边正文用后缀自动机算区间并集保留字符，同前缀双上游不串边。',
+            '认领同事务预插 ACCEPTED_NO_MODEL_CALL（完整文本先经 JsonLeafMasker 脱敏再截 200 字）；首次请求交付模型前按 dependencyNodeId 隔离在单条依赖交付区段内，用后缀自动机区间并集统计保留字符；截断使区段边界不可证或标记丢失时立即停计，历史缺归因行诚实降级。',
           'en-US':
-            'Pre-inserts ACCEPTED_NO_MODEL_CALL with JsonLeafMasker-scrubbed 200-char excerpts; binds first-call attribution before model invoke via suffix-automaton interval union.'
+            'Pre-inserts ACCEPTED_NO_MODEL_CALL with JsonLeafMasker-scrubbed 200-char excerpts; binds first-call attribution per dependencyNodeId inside its own delivery section via suffix-automaton interval union, stops when truncation makes boundaries unprovable, and degrades honestly for legacy rows.'
         },
         codeRefs: ['HandoffAttributionStore.java', 'JsonLeafMasker.java']
       },

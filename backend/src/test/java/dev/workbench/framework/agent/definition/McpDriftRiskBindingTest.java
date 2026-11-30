@@ -40,6 +40,13 @@ class McpDriftRiskBindingTest {
   }
 
   @Test
+  void missingSchemaYieldsBlankSpecDigestToBlockApprovalReuse() {
+    var unreadable = binding(null, "HIGH", "a".repeat(64), "LOW");
+    assertTrue(unreadable.schemaSha256().isEmpty());
+    assertEquals("", unreadable.specSha256(), "缺失 schema 时不得伪造稳定指纹");
+  }
+
+  @Test
   void unchangedSchemaKeepsPinnedRiskAsLowerBound() {
     String schema = "{\"type\":\"object\"}";
     var binding =

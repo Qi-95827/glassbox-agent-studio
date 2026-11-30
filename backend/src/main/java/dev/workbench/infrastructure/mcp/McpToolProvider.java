@@ -148,15 +148,18 @@ public class McpToolProvider {
     }
 
     /**
-     * 审批与装配共用同一份实时摘要：始终绑定真实 serverId + toolName + 当前 schema 摘要。
+     * 审批与装配共用同一份实时摘要：绑定真实 serverId + toolName + 当前 schema 摘要。
      *
-     * <p>漂移时摘要会变化（而不是退化为空串），空摘要不再可能被误判为「两者相同」。
+     * <p>schema 缺失时没有可靠规格，必须返回空串交给审批层显式拒绝复用；不能把
+     * {@code serverId|toolName|} 哈希成看似稳定的指纹。
      */
     public String specSha256() {
+      String schema = schemaSha256();
+      if (schema.isEmpty()) return "";
       String serverId = server.getId() == null ? "" : server.getId();
       String toolName = tool.getName() == null ? "" : tool.getName();
       return dev.workbench.framework.tool.CanonicalJson.sha256(
-          serverId + "|" + toolName + "|" + schemaSha256());
+          serverId + "|" + toolName + "|" + schema);
     }
 
     private static int rank(String level) {

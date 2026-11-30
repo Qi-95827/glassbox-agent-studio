@@ -712,8 +712,8 @@ export default function SafetyArchitectureDiagrams({
           badge: 'ATTRIBUTION',
           title: isEn ? 'Masked Excerpt & SAM' : '4. 先脱敏摘录与后缀自动机归因',
           subtitle: isEn
-            ? 'JsonLeafMasker → 200ch · Mid-Window Union'
-            : '先脱敏后截 200 字 · 同前缀双上游不串边',
+            ? 'JsonLeafMasker → 200ch · Per-Section Union'
+            : '先脱敏后截 200 字 · 仅单边可证区段计数',
           tone: 'amber'
         },
         {

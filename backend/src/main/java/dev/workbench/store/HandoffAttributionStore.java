@@ -166,17 +166,71 @@ public class HandoffAttributionStore {
     String marker = "\"dependencyNodeId\":\"" + dependencyNodeId + "\"";
     int start = promptText.indexOf(marker);
     if (start < 0) return null;
-    int next = promptText.indexOf("\"dependencyNodeId\":\"", start + marker.length());
-    String section = next < 0 ? promptText.substring(start) : promptText.substring(start, next);
+    // 调度器的 StepInput JSON 是单行；回退截取绝不能越过当前行的字面换行进入下一条消息。
+    int lineEnd = firstLineBreak(promptText, start);
+    int nextMarker = promptText.indexOf("\"dependencyNodeId\":\"", start + marker.length());
+    int end = promptText.length();
+    if (lineEnd >= 0) end = Math.min(end, lineEnd);
+    if (nextMarker > start) end = Math.min(end, nextMarker);
+    String section = promptText.substring(start, end);
     int resultKey = section.indexOf("\"result\":");
-    if (resultKey < 0) return section;
+    if (resultKey < 0) return null;
     int quote = section.indexOf('"', resultKey + "\"result\":".length());
-    if (quote < 0) return section;
+    if (quote < 0) return null;
+    String raw = section.substring(quote);
     try {
-      return PROMPT_JSON.readValue(section.substring(quote), String.class);
+      return PROMPT_JSON.readValue(raw, String.class);
     } catch (java.io.IOException failed) {
-      return section;
+      // 截断导致字符串未闭合：只在当前单行内解码已保留的前缀，不把后续字段/消息算进来。
+      return decodeJsonStringPrefix(raw);
     }
+  }
+
+  private static int firstLineBreak(String text, int from) {
+    int lineFeed = text.indexOf('\n', from);
+    int carriage = text.indexOf('\r', from);
+    if (lineFeed < 0) return carriage;
+    if (carriage < 0) return lineFeed;
+    return Math.min(lineFeed, carriage);
+  }
+
+  /** 解码以引号开头、可能因截断未闭合的 JSON 字符串；遇到未转义引号或文本末尾停止。 */
+  private static String decodeJsonStringPrefix(String raw) {
+    if (raw == null || raw.isEmpty() || raw.charAt(0) != '"') return "";
+    var decoded = new StringBuilder();
+    for (int index = 1; index < raw.length(); index++) {
+      char current = raw.charAt(index);
+      if (current == '"') break;
+      if (current != '\\' || index + 1 >= raw.length()) {
+        decoded.append(current);
+        continue;
+      }
+      char escaped = raw.charAt(++index);
+      switch (escaped) {
+        case '"' -> decoded.append('"');
+        case '\\' -> decoded.append('\\');
+        case '/' -> decoded.append('/');
+        case 'b' -> decoded.append('\b');
+        case 'f' -> decoded.append('\f');
+        case 'n' -> decoded.append('\n');
+        case 'r' -> decoded.append('\r');
+        case 't' -> decoded.append('\t');
+        case 'u' -> {
+          if (index + 4 < raw.length()) {
+            try {
+              decoded.append((char) Integer.parseInt(raw.substring(index + 1, index + 5), 16));
+              index += 4;
+            } catch (NumberFormatException invalid) {
+              decoded.append("\\u");
+            }
+          } else {
+            decoded.append("\\u");
+          }
+        }
+        default -> decoded.append(escaped);
+      }
+    }
+    return decoded.toString();
   }
 
   /**

@@ -141,7 +141,7 @@ flowchart LR
 2. **长期审计元数据先脱敏再截断（`HandoffAttributionStore`）**：
    - 认领落库 `workflow_handoff_context_attributions.excerpt_preview` 前，先对**完整上游正文**过 `JsonLeafMasker.maskAndTruncate()`（JSON 走叶子键名脱敏，纯文本自动回退 `SensitiveDataMasker` 凭据规则），再截取 ≤200 字符，避免长周期审计表留存明文凭据。
 3. **归因诚实性与逐调用载荷清理凭证**：
-   - 认领期同事务只预插 `ACCEPTED_NO_MODEL_CALL`（`model_call_id = NULL`）；首调归因前移至模型适配器交付前绑定，按边正文通过后缀自动机公共子串区间并集计算保留字符（中段窗口同样计入、过滤 <24 字符碎片、同前缀双上游互不串边），并仅更新尚未绑定行（后续调用不覆盖首调）。
+   - 认领期同事务只预插 `ACCEPTED_NO_MODEL_CALL`（`model_call_id = NULL`）；首调归因前移至模型适配器交付前绑定，按 `dependencyNodeId` 隔离在单条依赖交付区段内，用后缀自动机公共子串区间并集计算保留字符（中段窗口同样计入、过滤 <24 字符碎片）；截断导致区段边界不可证或依赖标记丢失时立即停止计数，绝不跨消息/跨依赖借用，历史缺归因行诚实降级。
    - `DataRetentionService` 在同一清理事务内按 `model_call_id` 条件删除载荷，**仅当删除行数 == 1 时**写入 `model_call_payload_purges` 凭证（事务失败回滚、重复清理幂等）。
    - 查询期严格区分四态 `payloadAvailability`：`AVAILABLE`（有载荷行）、`PAYLOAD_PURGED`（无载荷且命中逐调用凭证）、`UNAVAILABLE`（已绑定调用但无载荷也无凭证，覆盖流式进行中/失败/取消/历史未知，绝不误报清理或可用）、`NOT_APPLICABLE`（尚未调用或系统检查接收端）。
 

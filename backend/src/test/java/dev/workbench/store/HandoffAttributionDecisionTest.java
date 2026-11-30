@@ -32,6 +32,35 @@ class HandoffAttributionDecisionTest {
   }
 
   @Test
+  void truncatedSectionNeverBorrowsTextFromFollowingMessage() {
+    String full = "B".repeat(318);
+    // 本行 result 只有 10 字符即被字面换行截断；下一行才是完整的 318 字符共享正文。
+    String prompt =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + full.substring(0, 10)
+            + "\n"
+            + full
+            + "\"}]}";
+    var decision = HandoffAttributionStore.decideFirstCall(full, excerptOf(full), prompt, "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", decision.status());
+    assertEquals(0, decision.injectedChars(), "后续消息的 318 字符不得计入上一条边");
+  }
+
+  @Test
+  void truncatedSectionCountsOnlyItsOwnThirtyCharacterPrefix() {
+    String full = "A".repeat(30) + "C".repeat(300);
+    String prompt =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + full.substring(0, 30)
+            + "\n"
+            + full.substring(30)
+            + "\"}]}";
+    var decision = HandoffAttributionStore.decideFirstCall(full, excerptOf(full), prompt, "node-b");
+    assertEquals("INJECTED_COMPACTED", decision.status());
+    assertEquals(30, decision.injectedChars(), "只计本行保留的 30 字符，不能加上后续 300 字符");
+  }
+
+  @Test
   void sectionRetentionHonoursTwentyThreeAndTwentyFourCharacterBoundary() {
     String full = "P".repeat(100) + "UNIQUE-TAIL";
     String prompt23 =
