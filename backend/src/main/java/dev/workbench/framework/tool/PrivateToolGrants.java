@@ -63,7 +63,9 @@ public final class PrivateToolGrants {
         }
         case "WRITE" -> {
           // 写入只认节点写集：读集里的文件即便扩展名匹配也绝不进入写授权。
-          allowed = filter(writePaths, spec.fileExtensions());
+          allowed =
+              filterPatterns(
+                  filter(writePaths, spec.fileExtensions()), spec.allowedPathPatterns());
           if (allowed.isEmpty()) {
             cropped.add(
                 crop(spec, "NO_MATCHING_WRITE_FILE", "节点写集与该工具的扩展名没有交集。"));
@@ -99,6 +101,31 @@ public final class PrivateToolGrants {
                 extensions.stream()
                     .map(ext -> ext.toLowerCase(Locale.ROOT))
                     .anyMatch(ext -> path.toLowerCase(Locale.ROOT).endsWith(ext)))
+        .distinct()
+        .toList();
+  }
+
+  /**
+   * 写入路径 glob 收窄：模式为空时原样返回（历史工具不受影响）。
+   *
+   * <p>只对已通过扩展名与节点写集求交的文件做匹配，绝不扩大授权；匹配使用文件系统 glob，
+   * 与预览、运行装配共用同一实现。
+   */
+  public static List<String> filterPatterns(List<String> paths, List<String> patterns) {
+    if (paths == null || paths.isEmpty()) return List.of();
+    if (patterns == null || patterns.isEmpty()) return List.copyOf(paths);
+    var matchers =
+        patterns.stream()
+            .map(pattern -> java.nio.file.FileSystems.getDefault().getPathMatcher("glob:" + pattern))
+            .toList();
+    return paths.stream()
+        .filter(path -> path != null && !path.isBlank())
+        .filter(
+            path ->
+                matchers.stream()
+                    .anyMatch(
+                        matcher ->
+                            matcher.matches(java.nio.file.Path.of(path.replace('\\', '/')))))
         .distinct()
         .toList();
   }

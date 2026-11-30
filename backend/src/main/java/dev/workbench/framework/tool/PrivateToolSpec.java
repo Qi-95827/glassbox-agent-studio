@@ -33,10 +33,29 @@ public record PrivateToolSpec(
     String configJson,
     Integer secretVersion,
     String specSha256,
-    int version) {
+    int version,
+    List<String> allowedPathPatterns) {
 
   public PrivateToolSpec {
     fileExtensions = fileExtensions == null ? List.of() : List.copyOf(fileExtensions);
+    allowedPathPatterns =
+        allowedPathPatterns == null ? List.of() : normalizePathPatterns(allowedPathPatterns);
+  }
+
+  /** 写入工具的相对路径 glob；空表示不额外收窄（历史工具保持原行为）。 */
+  private static List<String> normalizePathPatterns(List<String> patterns) {
+    var normalized = new java.util.ArrayList<String>();
+    for (String pattern : patterns) {
+      if (pattern == null || pattern.isBlank())
+        throw new IllegalArgumentException("写入路径模式不能为空。");
+      String value = pattern.strip().replace('\\', '/');
+      if (value.startsWith("/")
+          || value.contains("..")
+          || !value.matches("[A-Za-z0-9._*?/\\[\\]{},-]{1,128}"))
+        throw new IllegalArgumentException("写入路径模式必须是工作区相对路径 glob：" + pattern);
+      if (!normalized.contains(value)) normalized.add(value);
+    }
+    return List.copyOf(normalized);
   }
 
   /** 兼容只声明规范字段的构造：版本未知记为 0。 */
@@ -64,7 +83,8 @@ public record PrivateToolSpec(
         configJson,
         secretVersion,
         specSha256,
-        0);
+        0,
+        List.of());
   }
 
   public static final String PROTOCOL_V1 = "private-tool-v1";
@@ -117,14 +137,31 @@ public record PrivateToolSpec(
     Http http = "HTTP".equals(executor) ? parseHttp(json, configJson) : null;
     if (http != null && secretVersion != null && !http.origin().startsWith("https://"))
       throw new IllegalArgumentException("携密 HTTP 工具必须使用 https 目标，明文 http 一律拒绝。");
-    String normalizedConfig = http == null ? null : writeHttp(json, http);
+    List<String> patterns =
+        "WRITE".equals(executor) ? readPathPatterns(json, configJson) : List.of();
+    String normalizedConfig =
+        http != null
+            ? writeHttp(json, http)
+            : "WRITE".equals(executor) && !patterns.isEmpty()
+                ? writePathPatterns(json, patterns)
+                : null;
     String protocol =
         specProtocol == null || specProtocol.isBlank() ? PROTOCOL_V1 : specProtocol.strip();
     String declaredRisk = normalizeRisk(riskLevel);
     String effectiveRisk = effectiveRisk(executor, http, declaredRisk);
     String digest =
-        digest(json, protocol, toolId, name, description, executor, effectiveRisk, extensions, http,
-            secretVersion);
+        digest(
+            json,
+            protocol,
+            toolId,
+            name,
+            description,
+            executor,
+            effectiveRisk,
+            extensions,
+            http,
+            secretVersion,
+            patterns);
     return new PrivateToolSpec(
         toolId,
         name,
@@ -136,7 +173,9 @@ public record PrivateToolSpec(
         http,
         normalizedConfig,
         secretVersion,
-        digest);
+        digest,
+        0,
+        patterns);
   }
 
   /**
@@ -173,7 +212,8 @@ public record PrivateToolSpec(
         null,
         null,
         specSha256 == null ? "" : specSha256,
-        0);
+        0,
+        List.of());
   }
 
   /** 记录固定版本号；装配契约需要把「来源版本」透出给审批与玻璃盒。 */
@@ -190,7 +230,8 @@ public record PrivateToolSpec(
         configJson,
         secretVersion,
         specSha256,
-        version);
+        version,
+        allowedPathPatterns);
   }
 
   /** L2 HTTP 工具必须引用一个已存在的凭据版本；其余执行器不得携带凭据。 */  public boolean secretBound() {
@@ -294,7 +335,8 @@ public record PrivateToolSpec(
       String riskLevel,
       List<String> extensions,
       Http http,
-      Integer secretVersion) {
+      Integer secretVersion,
+      List<String> allowedPathPatterns) {
     Map<String, Object> root = new LinkedHashMap<>();
     root.put("specProtocol", protocol);
     root.put("toolId", toolId);
@@ -305,8 +347,42 @@ public record PrivateToolSpec(
     root.put("fileExtensions", extensions);
     root.put("configJson", http == null ? null : httpMap(http));
     root.put("secretVersion", secretVersion);
+    // 只有真正声明了写入路径模式才进摘要：历史工具的 specSha256 逐字节保持不变。
+    if (allowedPathPatterns != null && !allowedPathPatterns.isEmpty())
+      root.put("allowedPathPatterns", allowedPathPatterns);
     JsonNode node = json.valueToTree(root);
     return CanonicalJson.sha256(CanonicalJson.canonical(json, node));
+  }
+
+  /** 写入工具的路径 glob；配置为空返回空列表，非数组/非字符串立即拒绝。 */
+  private static List<String> readPathPatterns(ObjectMapper json, String configJson) {
+    if (configJson == null || configJson.isBlank()) return List.of();
+    JsonNode root;
+    try {
+      root = json.readTree(configJson);
+    } catch (java.io.IOException broken) {
+      throw new IllegalArgumentException("私有工具配置不是合法 JSON。", broken);
+    }
+    if (root == null || !root.isObject()) return List.of();
+    JsonNode node = root.get("allowedPathPatterns");
+    if (node == null || node.isNull()) return List.of();
+    if (!node.isArray()) throw new IllegalArgumentException("allowedPathPatterns 必须是字符串数组。");
+    var patterns = new java.util.ArrayList<String>();
+    for (JsonNode item : node) {
+      if (!item.isTextual()) throw new IllegalArgumentException("allowedPathPatterns 必须是字符串数组。");
+      patterns.add(item.asText());
+    }
+    return patterns;
+  }
+
+  private static String writePathPatterns(ObjectMapper json, List<String> patterns) {
+    Map<String, Object> config = new LinkedHashMap<>();
+    config.put("allowedPathPatterns", patterns);
+    try {
+      return CanonicalJson.canonical(json, json.valueToTree(config));
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("写入路径模式无法规范化。", e);
+    }
   }
 
   static Map<String, Object> httpMap(Http http) {

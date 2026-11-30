@@ -216,4 +216,63 @@ class PrivateToolSpecTest {
     assertEquals(ToolRiskLevel.LOW, legacy.minimumRiskLevel());
     assertEquals(List.of(".js"), legacy.fileExtensions());
   }
+
+  @Test
+  void writePathPatternsAreParsedAndBoundIntoDigest() {
+    String config = "{\"allowedPathPatterns\":[\"*.txt\",\"src/**/*.java\"]}";
+    var withPatterns = spec("WRITE", "HIGH", List.of(".txt", ".java"), config, null);
+    var withoutPatterns = spec("WRITE", "HIGH", List.of(".txt", ".java"), null, null);
+    assertEquals(List.of("*.txt", "src/**/*.java"), withPatterns.allowedPathPatterns());
+    assertTrue(withPatterns.configJson().contains("allowedPathPatterns"));
+    assertNotEquals(
+        withoutPatterns.specSha256(),
+        withPatterns.specSha256(),
+        "声明路径模式必须改变规格摘要");
+    assertEquals(
+        withPatterns.specSha256(),
+        withPatterns.withVersion(3).specSha256(),
+        "版本号不参与规范摘要");
+    assertTrue(
+        withoutPatterns.allowedPathPatterns().isEmpty(), "未声明时保持空列表与旧摘要不变");
+  }
+
+  @Test
+  void unsafeWritePathPatternsAreRejected() {
+    for (String pattern :
+        List.of("../etc/passwd", "/etc/passwd", "src/../secret", "C:/Windows/**")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              spec(
+                  "WRITE",
+                  "HIGH",
+                  List.of(".txt"),
+                  "{\"allowedPathPatterns\":[\"" + pattern + "\"]}",
+                  null),
+          "不安全模式必须拒绝：" + pattern);
+    }
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            spec(
+                "WRITE",
+                "HIGH",
+                List.of(".txt"),
+                "{\"allowedPathPatterns\":\"*.txt\"}",
+                null));
+  }
+
+  @Test
+  void readExecutorIgnoresWritePathPatternConfig() {
+    var plain = spec("READ", "LOW", List.of(".txt"), null, null);
+    var withExtraConfig =
+        spec(
+            "READ",
+            "LOW",
+            List.of(".txt"),
+            "{\"allowedPathPatterns\":[\"*.txt\"]}",
+            null);
+    assertTrue(withExtraConfig.allowedPathPatterns().isEmpty());
+    assertEquals(plain.specSha256(), withExtraConfig.specSha256(), "只读工具不受写入模式影响");
+  }
 }

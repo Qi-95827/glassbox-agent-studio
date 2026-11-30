@@ -42,6 +42,8 @@ class BlueprintWorkspaceLaunchIntegrationTest {
   @Autowired private dev.workbench.planning.RunForkService forks;
   @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired private dev.workbench.privateagent.PrivateComponentService components;
+  @Autowired private dev.workbench.privateagent.PrivateAgentCatalog privateAgents;
+  @Autowired private dev.workbench.privateagent.PrivateToolConfigService toolConfig;
 
   private static Node coder(String key, String writePattern) {
     return new Node(
@@ -202,6 +204,81 @@ class BlueprintWorkspaceLaunchIntegrationTest {
             .findFirst()
             .orElseThrow();
     assertTrue((inspect.budget() == null || inspect.budget().maxModelCalls() == 2));
+  }
+
+  @Test
+  void privateCoderWithOnlyPrivateWriteMaterializesAndNarrowsToPattern() {
+    String ws = workspace();
+    var tool =
+        components.publishTool(
+            components
+                .createTool(
+                    new dev.workbench.privateagent.PrivateComponentModels.ToolRequest(
+                        "补丁写入", "受限写入", "WRITE", List.of(".txt"), "v2", "HIGH",
+                        "{\"allowedPathPatterns\":[\"a.txt\"]}", null, null))
+                .id());
+    var readTool =
+        components.publishTool(
+            components
+                .createTool(
+                    new dev.workbench.privateagent.PrivateComponentModels.ToolRequest(
+                        "补丁读取", "受限读取", "READ", List.of(".txt"), "v2", "LOW",
+                        null, null, null))
+                .id());
+    int readVersion = toolConfig.toolVersions(readTool.id()).getFirst().currentVersion();
+    int writeVersion = toolConfig.toolVersions(tool.id()).getFirst().currentVersion();
+    var agent =
+        components.publishAgent(
+            components
+                .createAgent(
+                    new dev.workbench.privateagent.PrivateComponentModels.AgentRequest(
+                        "补丁 Coder", "只写 a.txt", "按目标写入", "返回写入路径", "CODER", true,
+                        "mock", List.of(),
+                        List.of(
+                            new dev.workbench.privateagent.PrivateComponentModels.ComponentRef(
+                                readTool.id(), readVersion),
+                            new dev.workbench.privateagent.PrivateComponentModels.ComponentRef(
+                                tool.id(), writeVersion)),
+                        "FIXED", "v2", List.of(), List.of(),
+                        new dev.workbench.privateagent.PrivateComponentModels.BudgetSpec(2, 2),
+                        java.util.Map.of()))
+                .id());
+    String blueprint =
+        published(
+            writeDraft(
+                new Node(
+                    "code", "实现", "WORKER", "private", "pa-" + agent.id(), 1,
+                    List.of("*.txt"), List.of("*.txt"), List.of(), new Budget(2, 2),
+                    null, false, 0, 0)));
+    var run = launches.launch(blueprint, 1, request(ws, "ws-private-write"));
+    assertNotNull(run.runId());
+    String sourceKind =
+        jdbc.queryForObject(
+            "SELECT agent_kind FROM plan_node_agent_bindings WHERE run_id = ? AND definition_id = ?",
+            String.class,
+            run.runId(),
+            "pa-" + agent.id());
+    assertEquals("PRIVATE", sourceKind, "私有 CODER 必须物化为 PRIVATE 绑定");
+    var version =
+        privateAgents.version(
+            new dev.workbench.framework.agent.definition.AgentDefinitionRef(
+                "pa-" + agent.id(), 1));
+    var resolution =
+        privateAgents.grants(
+            version, dev.workbench.domain.AgentRole.CODER,
+            List.of("a.txt", "b.txt"), List.of("a.txt", "b.txt"));
+    assertEquals(2, resolution.granted().size(), "读、写两个私有文件工具都应解析");
+    var writeGrant =
+        resolution.granted().stream()
+            .filter(grant -> grant.kind() == dev.workbench.domain.ToolKind.WORKSPACE_WRITE)
+            .findFirst()
+            .orElseThrow();
+    assertEquals(
+        List.of("a.txt"),
+        writeGrant.allowedPaths(),
+        "写授权必须被路径模式收窄到 a.txt");
+    assertTrue(
+        privateAgents.builtinTools(version).isEmpty(), "内置工具为空时也允许仅私有一等公民");
   }
 
   private void awaitTerminal(String runId) throws InterruptedException {

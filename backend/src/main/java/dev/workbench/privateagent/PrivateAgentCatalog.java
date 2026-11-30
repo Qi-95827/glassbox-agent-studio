@@ -93,11 +93,23 @@ public class PrivateAgentCatalog implements PrivateAgentDefinitionSource {
   public AgentDefinition definition(AgentDefinitionRef ref) {
     PrivateAgentVersionEntity row = version(ref);
     Components components = components(row);
-    // v2 的内置能力由显式白名单决定；v1 保持「私有工具一律只读能力」的历史推导。
-    List<ToolKind> tools =
-        isV2(row)
-            ? builtinToolKinds(row)
-            : components.tools().stream().map(tool -> tool.spec().kind()).distinct().toList();
+    // v2 的内置能力由显式白名单决定；私有文件工具仍是「一等工具」，必须计入定义能力，
+    // 否则 builtin=[] 且仅绑定私有写工具的 CODER 会被误判为没有写权限而无法物化。
+    List<ToolKind> tools;
+    if (isV2(row)) {
+      var merged = new java.util.LinkedHashSet<ToolKind>(builtinToolKinds(row));
+      components.tools().stream()
+          .map(tool -> tool.spec().kind())
+          .filter(
+              kind ->
+                  kind == ToolKind.WORKSPACE_READ
+                      || kind == ToolKind.WORKSPACE_SEARCH
+                      || kind == ToolKind.WORKSPACE_WRITE)
+          .forEach(merged::add);
+      tools = List.copyOf(merged);
+    } else {
+      tools = components.tools().stream().map(tool -> tool.spec().kind()).distinct().toList();
+    }
     AgentRole role;
     try {
       role = AgentRole.valueOf(row.getPermissionRole());
