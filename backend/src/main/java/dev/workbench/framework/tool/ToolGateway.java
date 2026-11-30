@@ -567,8 +567,9 @@ public final class ToolGateway {
     Throwable cursor = error;
     for (int depth = 0; cursor != null && depth < 8; depth++, cursor = cursor.getCause()) {
       if (cursor
-          instanceof
-          dev.workbench.privateagent.PrivateToolSecretService.CredentialVersionRevoked) {
+          .getClass()
+          .getName()
+          .equals("dev.workbench.privateagent.PrivateToolSecretService$CredentialVersionRevoked")) {
         credentialBlocked = true;
         break;
       }
