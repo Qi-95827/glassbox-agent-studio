@@ -262,5 +262,27 @@ class HandoffAttributionDecisionTest {
         HandoffAttributionStore.decideFirstCall(full, excerptOf(full), completeRawEmoji, "node-b");
     assertEquals("INJECTED_COMPACTED", completeDecision.status());
     assertEquals(25, completeDecision.injectedChars(), "完整原始代理对应按 UTF-16 计为 25 字符");
+
+    // 混合方向 1：原始高代理项 + Unicode 转义低代理项。
+    String rawHighEscapedLow =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + emoji.charAt(0)
+            + "\\uDE00";
+    var rawHighDecision =
+        HandoffAttributionStore.decideFirstCall(full, excerptOf(full), rawHighEscapedLow, "node-b");
+    assertEquals("INJECTED_COMPACTED", rawHighDecision.status());
+    assertEquals(25, rawHighDecision.injectedChars(), "原始高代理 + 转义低代理应还原为完整 25 码元");
+
+    // 混合方向 2：Unicode 转义高代理项 + 原始低代理项。
+    String escapedHighRawLow =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + "\\uD83D"
+            + emoji.charAt(1);
+    var escapedHighDecision =
+        HandoffAttributionStore.decideFirstCall(full, excerptOf(full), escapedHighRawLow, "node-b");
+    assertEquals("INJECTED_COMPACTED", escapedHighDecision.status());
+    assertEquals(25, escapedHighDecision.injectedChars(), "转义高代理 + 原始低代理应还原为完整 25 码元");
   }
 }

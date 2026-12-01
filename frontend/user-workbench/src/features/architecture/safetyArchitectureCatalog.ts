@@ -1014,9 +1014,9 @@ export const SAFETY_SUB_TOPICS: SafetyArchitectureTopicMeta[] = [
         tone: 'amber',
         intent: {
           'zh-CN':
-            '认领同事务预插 ACCEPTED_NO_MODEL_CALL（完整文本先经 JsonLeafMasker 脱敏再截 200 字）；首次请求交付模型前按 Msg 消息边界与单行逐条隔离，再按 dependencyNodeId 定位到单条依赖交付区段用后缀自动机区间并集统计保留字符；遇截断导致区段边界、尾部转义或孤立 UTF-16 代理项不可证、或标记丢失时立即停计，绝不跨消息借用，历史缺归因行诚实降级。',
+            '认领同事务预插 ACCEPTED_NO_MODEL_CALL（完整文本先经 JsonLeafMasker 脱敏再截 200 字）；首次请求交付模型前按 Msg 消息边界与单行逐条隔离，再按 dependencyNodeId 定位到单条依赖交付区段用后缀自动机区间并集统计保留字符；依赖标记丢失、边界不可证或在截断回退解码未闭合 JSON 字符串前缀时遇尾部转义或孤立 UTF-16 代理项立即停计，绝不跨消息借用，历史缺归因行诚实降级。',
           'en-US':
-            'Pre-inserts ACCEPTED_NO_MODEL_CALL with JsonLeafMasker-scrubbed 200-char excerpts; isolates first-call attribution per Msg and per line before locating each dependencyNodeId section via suffix-automaton interval union, stops immediately on unprovable boundaries, truncated escapes, or unpaired UTF-16 surrogates, never borrows across messages, and degrades honestly for legacy rows.'
+            'Pre-inserts ACCEPTED_NO_MODEL_CALL with JsonLeafMasker-scrubbed 200-char excerpts; isolates first-call attribution per Msg and per line before locating each dependencyNodeId section via suffix-automaton interval union, stops immediately when markers are missing or while decoding truncated unclosed JSON string prefixes upon truncated escapes or unpaired UTF-16 surrogates, never borrows across messages, and degrades honestly for legacy rows.'
         },
         codeRefs: ['HandoffAttributionStore.java', 'JsonLeafMasker.java']
       },
