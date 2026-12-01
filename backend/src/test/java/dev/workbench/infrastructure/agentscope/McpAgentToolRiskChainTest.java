@@ -187,4 +187,20 @@ class McpAgentToolRiskChainTest {
     // 同一参数 {} 的两个工具都必须真正执行：指纹包含工具名，不会被防循环拦截。
     verify(clients, times(2)).call(any(), anyString(), anyString());
   }
+
+  @Test
+  void trailingJsonSchemaMatchesStrictDigestParserAndFallsBackToEmptyObjectSchema() {
+    String trailingSchema =
+        "{\"type\":\"object\",\"properties\":{\"secret\":{\"type\":\"string\"}},\"required\":[\"secret\"]} {\"extra\":1}";
+    assertTrue(
+        McpToolProvider.parseSchemaObject(trailingSchema).isEmpty(),
+        "含尾随 JSON token 的 schema 必须被严格解析器拒绝");
+    var registered = tool("notes", "broken", "LOW", trailingSchema);
+    var parameters = registered.getParameters();
+    assertEquals("object", parameters.get("type"));
+    assertEquals(
+        Map.of(),
+        parameters.get("properties"),
+        "模型注册层必须与摘要层口径一致，拒绝尾随 JSON 而不是注册第一个对象");
+  }
 }

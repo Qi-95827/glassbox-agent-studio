@@ -226,4 +226,41 @@ class HandoffAttributionDecisionTest {
     assertEquals("DROPPED_BY_COMPACTION", decision.status());
     assertEquals(0, decision.injectedChars(), "result 为 null 时不得借用同对象后续字段的字符串值");
   }
+
+  @Test
+  void rawUnpairedSurrogatesStopCountingWhileCompleteRawEmojiCountsTwentyFive() {
+    String emoji = "\uD83D\uDE00";
+    String full = "A".repeat(23) + emoji + "Z".repeat(50);
+
+    String loneRawHigh =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + emoji.charAt(0);
+    var highDecision =
+        HandoffAttributionStore.decideFirstCall(full, excerptOf(full), loneRawHigh, "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", highDecision.status());
+    assertEquals(0, highDecision.injectedChars(), "原始孤立高代理项必须立即停计，不能跨过 24 字符阈值");
+
+    String loneRawLow =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + emoji.charAt(1);
+    var lowDecision =
+        HandoffAttributionStore.decideFirstCall(
+            "A".repeat(23) + emoji.charAt(1) + "Z".repeat(50),
+            excerptOf(full),
+            loneRawLow,
+            "node-b");
+    assertEquals("DROPPED_BY_COMPACTION", lowDecision.status());
+    assertEquals(0, lowDecision.injectedChars(), "原始孤立低代理项必须立即停计");
+
+    String completeRawEmoji =
+        "{\"dependencies\":[{\"dependencyNodeId\":\"node-b\",\"result\":\""
+            + "A".repeat(23)
+            + emoji;
+    var completeDecision =
+        HandoffAttributionStore.decideFirstCall(full, excerptOf(full), completeRawEmoji, "node-b");
+    assertEquals("INJECTED_COMPACTED", completeDecision.status());
+    assertEquals(25, completeDecision.injectedChars(), "完整原始代理对应按 UTF-16 计为 25 字符");
+  }
 }

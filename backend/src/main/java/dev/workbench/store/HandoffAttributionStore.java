@@ -288,10 +288,10 @@ public class HandoffAttributionStore {
   }
 
   /**
-   * 解码以引号开头、可能因截断未闭合的 JSON 字符串；遇到未转义引号、控制字符、文本末尾或任何不完整/非法转义时立即停止。
+   * 解码以引号开头、可能因截断未闭合的 JSON 字符串；遇到未转义引号、控制字符、文本末尾或任何不完整/非法转义与孤立代理项时立即停止。
    *
    * <p>尾部孤立反斜杠（例如截断在反斜杠或换行转义中间）、不足 4 位十六进制的 Unicode 转义、
-   * 以及缺少配对低代理项的高代理项均不可证，绝不拼入解码结果，防止截断边界多算字符。
+   * 以及原始字符或转义形式中缺少配对的 UTF-16 高/低代理项均不可证，绝不拼入解码结果，防止截断边界多算字符。
    */
   private static String decodeJsonStringPrefix(String raw) {
     if (raw == null || raw.isEmpty() || raw.charAt(0) != '"') return "";
@@ -300,6 +300,24 @@ public class HandoffAttributionStore {
       char current = raw.charAt(index);
       if (current == '"' || current < 0x20) break;
       if (current != '\\') {
+        if (Character.isLowSurrogate(current)) break;
+        if (Character.isHighSurrogate(current)) {
+          if (index + 1 < raw.length() && Character.isLowSurrogate(raw.charAt(index + 1))) {
+            decoded.append(current).append(raw.charAt(++index));
+            continue;
+          }
+          if (index + 6 < raw.length()
+              && raw.charAt(index + 1) == '\\'
+              && raw.charAt(index + 2) == 'u') {
+            int lowUnit = parseHex4(raw, index + 3);
+            if (lowUnit >= 0 && Character.isLowSurrogate((char) lowUnit)) {
+              decoded.append(current).append((char) lowUnit);
+              index += 6;
+              continue;
+            }
+          }
+          break;
+        }
         decoded.append(current);
         continue;
       }
@@ -319,18 +337,23 @@ public class HandoffAttributionStore {
           if (codeUnit < 0) return decoded.toString();
           char ch = (char) codeUnit;
           index += 4;
+          if (Character.isLowSurrogate(ch)) return decoded.toString();
           if (Character.isHighSurrogate(ch)) {
-            if (index + 6 >= raw.length()
-                || raw.charAt(index + 1) != '\\'
-                || raw.charAt(index + 2) != 'u') {
-              return decoded.toString();
+            if (index + 6 < raw.length()
+                && raw.charAt(index + 1) == '\\'
+                && raw.charAt(index + 2) == 'u') {
+              int lowUnit = parseHex4(raw, index + 3);
+              if (lowUnit >= 0 && Character.isLowSurrogate((char) lowUnit)) {
+                decoded.append(ch).append((char) lowUnit);
+                index += 6;
+                break;
+              }
+            } else if (index + 1 < raw.length()
+                && Character.isLowSurrogate(raw.charAt(index + 1))) {
+              decoded.append(ch).append(raw.charAt(++index));
+              break;
             }
-            int lowUnit = parseHex4(raw, index + 3);
-            if (lowUnit < 0 || !Character.isLowSurrogate((char) lowUnit)) {
-              return decoded.toString();
-            }
-            decoded.append(ch).append((char) lowUnit);
-            index += 6;
+            return decoded.toString();
           } else {
             decoded.append(ch);
           }

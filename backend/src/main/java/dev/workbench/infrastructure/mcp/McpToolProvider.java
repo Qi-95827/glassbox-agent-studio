@@ -105,6 +105,30 @@ public class McpToolProvider {
     return (slug == null ? "" : slug) + "::" + (toolName == null ? "" : toolName);
   }
 
+  private static final com.fasterxml.jackson.databind.ObjectMapper SCHEMA_JSON =
+      new com.fasterxml.jackson.databind.ObjectMapper()
+          .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+  /**
+   * 严格解析 MCP 工具的 JSON Schema 对象：仅接受单个完整 JSON 对象，拒绝 {@code null}、数组、标量与尾随 token。
+   *
+   * <p>摘要计算（{@link Binding#schemaSha256()}）与运行期模型工具注册（{@code McpAgentTool}）共用同一解析入口，
+   * 避免含尾随 JSON 的历史数据在两处产生口径分裂。
+   */
+  public static java.util.Optional<com.fasterxml.jackson.databind.node.ObjectNode>
+      parseSchemaObject(String raw) {
+    if (raw == null || raw.isBlank()) return java.util.Optional.empty();
+    try {
+      var node = SCHEMA_JSON.readTree(raw);
+      if (node instanceof com.fasterxml.jackson.databind.node.ObjectNode objectNode) {
+        return java.util.Optional.of(objectNode);
+      }
+      return java.util.Optional.empty();
+    } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+      return java.util.Optional.empty();
+    }
+  }
+
   /** 一条可装配的外部工具绑定；{@code pinned} 为空表示历史「全部启用」语义。 */
   public record Binding(
       UserMcpServerEntity server,
@@ -140,25 +164,14 @@ public class McpToolProvider {
       return current.isEmpty() || !current.equals(pinned.schemaSha256());
     }
 
-    private static final com.fasterxml.jackson.databind.ObjectMapper SCHEMA_JSON =
-        new com.fasterxml.jackson.databind.ObjectMapper()
-            .enable(
-                com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-
     /**
-     * 当前探测缓存的 schema 摘要；缺失、显式 JSON {@code null}、非对象或无法解析时均返回空串。
+     * 当前探测缓存的 schema 摘要；缺失、显式 JSON {@code null}、非对象、含尾随 token 或无法解析时均返回空串。
      *
-     * <p>这样即使历史库中已存有 {@code "null"} 或非对象内容，也会在摘要层统一收口为空串，交由审批层禁止复用。
+     * <p>这样即使历史库中已存有 {@code "null"}、非对象或尾随垃圾内容，也会与模型工具注册共用同一严格解析器收口为空串。
      */
     public String schemaSha256() {
       String schema = tool.getInputSchemaJson();
-      if (schema == null || schema.isBlank()) return "";
-      try {
-        var node = SCHEMA_JSON.readTree(schema);
-        if (node == null || !node.isObject()) return "";
-      } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
-        return "";
-      }
+      if (parseSchemaObject(schema).isEmpty()) return "";
       return dev.workbench.framework.tool.CanonicalJson.sha256(schema);
     }
 

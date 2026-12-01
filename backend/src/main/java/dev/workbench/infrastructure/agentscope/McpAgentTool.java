@@ -101,19 +101,14 @@ final class McpAgentTool extends ToolBase {
     }
   }
 
-  @SuppressWarnings("unchecked")
   private static java.util.List<String> requiredNames(String schemaJson) {
-    if (schemaJson == null || schemaJson.isBlank()) return java.util.List.of();
-    try {
-      var schema = JSON.readValue(schemaJson, java.util.Map.class);
-      Object required = schema.get("required");
-      if (!(required instanceof java.util.List<?> items)) return java.util.List.of();
-      var names = new java.util.ArrayList<String>(items.size());
-      for (Object item : items) if (item instanceof String name) names.add(name);
-      return names;
-    } catch (Exception e) {
-      return java.util.List.of();
-    }
+    var parsed = McpToolProvider.parseSchemaObject(schemaJson);
+    if (parsed.isEmpty()) return java.util.List.of();
+    var required = parsed.get().path("required");
+    if (!required.isArray()) return java.util.List.of();
+    var names = new java.util.ArrayList<String>(required.size());
+    for (var item : required) if (item.isTextual()) names.add(item.asText());
+    return names;
   }
 
   private static void requireObject(String argsJson) {
@@ -127,12 +122,9 @@ final class McpAgentTool extends ToolBase {
 
   @SuppressWarnings("unchecked")
   private static Map<String, Object> schema(String raw) {
-    if (raw == null || raw.isBlank()) return Map.of("type", "object", "properties", Map.of());
-    try {
-      Map<String, Object> parsed = JSON.readValue(raw, Map.class);
-      return parsed == null ? Map.of("type", "object", "properties", Map.of()) : parsed;
-    } catch (Exception e) {
-      return new LinkedHashMap<>(Map.of("type", "object", "properties", Map.of()));
-    }
+    var parsed = McpToolProvider.parseSchemaObject(raw);
+    if (parsed.isEmpty()) return new LinkedHashMap<>(Map.of("type", "object", "properties", Map.of()));
+    Map<String, Object> map = JSON.convertValue(parsed.get(), Map.class);
+    return map == null ? new LinkedHashMap<>(Map.of("type", "object", "properties", Map.of())) : map;
   }
 }

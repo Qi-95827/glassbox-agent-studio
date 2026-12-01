@@ -210,4 +210,69 @@ class ControlledModelHandoffStitchTest {
     assertEquals("INJECTED_FULL", row.status());
     assertEquals(47, row.injectedChars());
   }
+
+  @Test
+  void rawHighSurrogateSplitRecordsDroppedWhileCompleteEmojiRecordsCompactedInDatabase()
+      throws Exception {
+    String emoji = "\uD83D\uDE00";
+    String full = "A".repeat(23) + emoji + "Z".repeat(50);
+    var dep = new java.util.LinkedHashMap<String, Object>();
+    dep.put("dependencyNodeId", "node-b");
+    dep.put("result", full);
+    String serialized =
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .writeValueAsString(Map.of("dependencies", List.of(dep)));
+    int highSurrogateIndex = serialized.indexOf(emoji.charAt(0));
+    // 反例：恰好截断在 Jackson 原始 UTF-16 高、低代理项之间（仅 23 个完整字符 + 孤立高代理项）。
+    String splitBetweenSurrogates = serialized.substring(0, highSurrogateIndex + 1);
+    // 正对照：保留完整原始 emoji（23 + 2 = 25 个 UTF-16 码元）后截断。
+    String completeEmojiPrefix = serialized.substring(0, highSurrogateIndex + 2);
+
+    // 1. 反例落库 H2 验证：绝不能把半个 emoji 凑成第 24 字符。
+    var splitJdbc = inMemoryH2("surrogate_split_" + UUID.randomUUID().toString().replace("-", ""));
+    var splitStore = new HandoffAttributionStore(splitJdbc);
+    UUID splitCallId = UUID.randomUUID();
+    splitJdbc.update(
+        "insert into workflow_attempts(id, agent_id) values (?, ?)", "attempt-split", "agent-split");
+    splitStore.accept("attempt-split", "node-b", "run-split", full.length(), full);
+    var splitRuntime =
+        runtime("run-split", "agent-split", splitCallId, splitStore, Map.of("node-b", full));
+    new ControlledModel(
+            okModel(), ModelMode.MOCK, splitRuntime, new AtomicReference<RuntimeException>())
+        .stream(List.of(Msg.builder().textContent(splitBetweenSurrogates).build()), List.of(), null)
+        .blockLast();
+
+    var splitRow = splitStore.attribution("attempt-split", "node-b").orElseThrow();
+    assertEquals(splitCallId.toString(), splitRow.modelCallId());
+    assertEquals("DROPPED_BY_COMPACTION", splitRow.status(), "截断在原始高/低代理项之间必须停计并判丢弃");
+    assertEquals(0, splitRow.injectedChars(), "原始孤立高代理项不得凑成第 24 个字符");
+    assertEquals(0, splitRow.estimatedTokens());
+
+    // 2. 正对照落库 H2 验证：保留完整 emoji 计为 INJECTED_COMPACTED / 25。
+    var fullEmojiJdbc =
+        inMemoryH2("surrogate_complete_" + UUID.randomUUID().toString().replace("-", ""));
+    var fullEmojiStore = new HandoffAttributionStore(fullEmojiJdbc);
+    UUID fullEmojiCallId = UUID.randomUUID();
+    fullEmojiJdbc.update(
+        "insert into workflow_attempts(id, agent_id) values (?, ?)",
+        "attempt-complete",
+        "agent-complete");
+    fullEmojiStore.accept("attempt-complete", "node-b", "run-complete", full.length(), full);
+    var fullEmojiRuntime =
+        runtime(
+            "run-complete",
+            "agent-complete",
+            fullEmojiCallId,
+            fullEmojiStore,
+            Map.of("node-b", full));
+    new ControlledModel(
+            okModel(), ModelMode.MOCK, fullEmojiRuntime, new AtomicReference<RuntimeException>())
+        .stream(List.of(Msg.builder().textContent(completeEmojiPrefix).build()), List.of(), null)
+        .blockLast();
+
+    var completeRow = fullEmojiStore.attribution("attempt-complete", "node-b").orElseThrow();
+    assertEquals(fullEmojiCallId.toString(), completeRow.modelCallId());
+    assertEquals("INJECTED_COMPACTED", completeRow.status(), "完整原始 emoji 应按 UTF-16 正常计入");
+    assertEquals(25, completeRow.injectedChars(), "23 个 ASCII 字符 + 完整 emoji(2 UTF-16 码元) = 25");
+  }
 }
